@@ -186,6 +186,33 @@ Framework : **Arduino-ESP32 sous PlatformIO** (même environnement que Grbl_Esp3
 - Option : connecteur 2 broches « 12–24 V PWM » de la DLC32 (pour lasers sans entrée TTL) **[À DÉCIDER]**.
 - La découpe de contreplaqué dégage beaucoup de fumée (colles) : **extraction des fumées obligatoire** en usage réel (hors cours).
 
+### 2.6 Air assist — **PROPOSÉ : compresseur existant + électrovanne 24 V commandée par la carte**
+Besoin : environ 10–30 L/min à la buse, sous faible pression, pour la découpe.
+
+Matériel déjà possédé : compresseur d'aérographe **Fengda FD-186** :
+- 20–23 L/min (débit à l'air libre), 230 V, 123 W ;
+- réservoir de 3 L, pressostat (redémarre à 3 bar, s'arrête à 4 bar) ;
+- régulateur de pression 0–4 bar avec filtre et manomètre ;
+- sortie G 1/8, 47 dB, protection thermique.
+
+C'est une meilleure source d'air qu'une pompe d'aquarium : elle donne une vraie pression, donc un jet plus efficace à travers la petite buse de la tête.
+
+Architecture :
+```
+230 V ─► Compresseur FD-186 (autonome, pressostat) ─► régulateur ~0,5–1,5 bar [À RÉGLER]
+      ─► électrovanne 2/2 NF 24 V DC ─► tuyau ─► buse de la tête laser
+                 ▲
+     sortie MOSFET 24 V de la carte (+ diode de roue libre), alimentée par la voie 1 de la chaîne de sécurité
+```
+- **On ne commute pas le 230 V sur notre PCB.** Le secteur sur une carte d'étudiants pose des problèmes d'isolement et de distances de sécurité. Le compresseur tourne seul grâce à son pressostat, et la carte ne commande qu'une électrovanne 24 V.
+- **Électrovanne normalement fermée (NF)** : coupure de courant ou arrêt d'urgence → vanne fermée → plus d'air sur une éventuelle flamme.
+- Électrovanne : 2/2 voies, NF, 24 V DC, pression ≥ 4 bar, raccord G 1/8 ou G 1/4 avec adaptateurs, ~5–15 € **[À VÉRIFIER : courant de bobine, typiquement 0,2–0,5 A]**.
+- Raccords : sortie G 1/8 du régulateur → tuyau PU ou silicone 4–6 mm de la buse **[À VÉRIFIER : diamètre de la buse du module laser]**.
+- **Points de vigilance** :
+  - utilisation continue lors de longues découpes : le réservoir se vide, le compresseur tourne en continu et peut déclencher sa protection thermique **[À TESTER sur une découpe de 30 min]** ;
+  - condensation : purger régulièrement le filtre du régulateur (de l'eau sur la lentille du laser l'abîmerait).
+- Énergie : 123 W sur le secteur, hors du rail 24 V et hors de la mesure INA226. À signaler dans le rapport : c'est le plus gros consommateur de la machine. L'électrovanne permet de n'envoyer de l'air que pendant les tirs, et le compresseur ne tourne que pour remplir le réservoir.
+
 ---
 
 ## 3. Exigences fonctionnelles
@@ -197,7 +224,7 @@ Framework : **Arduino-ESP32 sous PlatformIO** (même environnement que Grbl_Esp3
 | F1 | Piloter 3 axes pas-à-pas (X, Y, Z) | M | Déplacement de 100 mm mesuré, erreur < 0,2 mm |
 | F2 | Prise d'origine sur fins de course X/Y/Z | M | Répétable ±0,1 mm sur 10 essais |
 | F3 | Commander le laser en PWM 0–100 % (1–10 kHz) | M | Rapport cyclique vérifié à l'oscilloscope ; laser éteint au boot/reset |
-| F4 | Commander la pompe d'air assist (ON/OFF) | M | Commutation mesurée sous charge |
+| F4 | Commander l'air assist (électrovanne 24 V, ON/OFF) | M | Commutation mesurée sous charge |
 | F5 | Commander l'éclairage LED (PWM, gradation) | S | 0–100 % visible |
 | F6 | Écran tactile : état machine, jog, laser, pompe, LEDs, réglages | M | Toutes les pages navigables, réponse au toucher < 200 ms |
 | F7 | Lire/écrire des fichiers sur micro-SD (FAT32) | M | Écriture d'un journal + lecture d'un fichier |
@@ -219,7 +246,7 @@ Framework : **Arduino-ESP32 sous PlatformIO** (même environnement que Grbl_Esp3
 ```
 24 V (alim imprimante) ─► Fusible + anti-inversion + TVS ─┬─► Drivers moteurs ×3 (VM)
                                                            ├─► Connecteur laser V/G/TTL
-                                                           ├─► MOSFET ─► pompe air assist
+                                                           ├─► MOSFET ─► électrovanne air assist (compresseur 230 V autonome)
                                                            ├─► MOSFET (PWM) ─► LEDs éclairage
                                                            ├─► INA226 (mesure U/I, I2C)
                                                            └─► Buck 24→5 V 3 A ─┬─► LDO/Buck 3,3 V ─► ESP32, logique
@@ -263,10 +290,10 @@ Le manuel ne contient **pas le schéma** : il faut récupérer celui publié par
 | Drivers | Supports stepstick + **TMC2209 en UART** | Remplaçables en proto, silencieux, réglage logiciel ; pris en charge par Grbl_Esp32 |
 | Extension de sorties | 74HC595 via I2S **ou** PCA9555 en I2C **[À DÉCIDER]** | Selon le bilan GPIO (§2.2) |
 | Écran | Écran SPI 3,5" (ILI9488) + tactile **[À DÉCIDER : résistif XPT2046 sur SPI ou capacitif FT6236 sur I2C]** | Choisi et intégré par nous ; IHM maison réutilisable en phase 2 |
-| Pompe / LEDs / alim caméra | MOSFET N logique (AO3400 ou équivalent) + diode de roue libre pour la pompe | Standard, robuste |
+| Électrovanne / LEDs / alim caméra | MOSFET N logique (AO3400 ou équivalent) + diode de roue libre pour l'électrovanne | Standard, robuste |
 | Sortie laser | Buffer 5 V (74AHCT1G125 ou transistor) + pull-down | Le module attend 0–5 V ; état bas garanti au démarrage |
 | Mesure d'énergie | INA226 + shunt sur le 24 V | Capteur numérique → « interfacer des capteurs » + preuve de sobriété |
-| Flamme | Module capteur IR de flamme (sortie analogique + numérique) | Capteur analogique demandé par le cours + vraie sécurité |
+| Flamme | Module capteur IR de flamme LM393, **version 4 broches** (VCC, GND, DO, AO) ; la version 3 broches n'a pas de sortie analogique. ~0,50 € pièce, en commander plusieurs | Capteur analogique demandé par le cours + vraie sécurité |
 | Alimentation | Buck 24→5 V 3 A + régulateur 3,3 V | ESP32 + ESP32-CAM : pics Wi-Fi ~500 mA chacun ; TS35 avec rétroéclairage |
 
 ### 4.4 Bilan électrique 24 V (estimation) **[À VÉRIFIER]**
@@ -274,7 +301,7 @@ Le manuel ne contient **pas le schéma** : il faut récupérer celui publié par
 |---|---|
 | Laser 5 W optique | 20–40 W |
 | 3 moteurs NEMA17 | ~15–25 W |
-| Pompe d'aquarium | 3–10 W |
+| Électrovanne air assist (compresseur sur secteur, hors rail 24 V) | 5–12 W |
 | LEDs | 5–10 W |
 | Logique + écran + 2 ESP | ~5 W |
 | **Total** | **≈ 50–90 W → 2–4 A sous 24 V** (l'alimentation d'imprimante, ~350 W, est largement suffisante) |
@@ -376,6 +403,19 @@ Alternatives écartées :
 - Laser **éteint par défaut** : pull-down, broche hors strapping, PWM à 0 avant tout démarrage du Wi-Fi.
 - **Watchdog** : plantage ou perte de connexion du téléphone pendant un tir → laser OFF.
 - **Détection de flamme** obligatoire, puisque le pilotage à distance implique un fonctionnement sans surveillance directe. La caméra complète cette surveillance.
+  - **On détecte la flamme, pas la fumée ni le gaz.** La découpe du contreplaqué produit en permanence de la fumée et du monoxyde de carbone (CO) : un détecteur de fumée ou de gaz se déclencherait à chaque découpe.
+  - **MQ-7 écarté** (capteur de CO à oxyde d'étain chauffé) :
+    - il mesure le CO, présent en fonctionnement normal → fausses alarmes ;
+    - sa mesure n'est valable qu'à la fin d'un cycle de chauffe d'environ 150 s (60 s à 5 V, 90 s à 1,4 V), donc il réagit beaucoup trop lentement pour un incendie ;
+    - son élément chauffant consomme environ 150 mA en permanence (contraire à l'exigence de sobriété) et demande un préchauffage de rodage de 24 à 48 h ;
+    - il est sensible à d'autres gaz (hydrogène, alcool). Même constat pour le MQ-2 (fumée/gaz).
+  - **Retenu : module capteur de flamme IR** (phototransistor 760–1100 nm, type YG1006, comparateur LM393, sortie analogique + numérique, ~1–2 €). Réponse en quelques ms, consommation de quelques mA. Le laser à 445 nm est hors de sa bande de sensibilité.
+  - **Point dur : le point de découpe incandescent émet de l'IR**, comme une flamme. Parades :
+    - lire la **sortie analogique** sur l'ADC et appliquer un filtre logiciel : seuil + **durée** (signal soutenu > ~1 s **[À RÉGLER]**) + éventuellement le **scintillement** caractéristique d'une flamme (quelques Hz à ~20 Hz) face à une braise stable ;
+    - **placer le capteur** sur le bâti, orienté vers le plateau, pas collé au point de découpe **[À ESSAYER : 1 ou 2 capteurs pour couvrir le plateau]** ;
+    - régler le seuil par essais : briquet (doit déclencher), découpe normale (ne doit pas déclencher).
+  - **Câblage** : sortie analogique sur une broche **ADC1** (GPIO 32–39) : l'ADC2 de l'ESP32 est inutilisable quand le Wi-Fi est actif. Sortie numérique (seuil réglé par le potentiomètre du module) sur une GPIO, pour la phase 2 : Grbl_Esp32/FluidNC ne savent lire qu'une entrée tout-ou-rien (feed hold, porte de sécurité) **[À VÉRIFIER : entrée la plus adaptée]**. Ça coûte 2 broches.
+  - Alternatives plus sélectives, notées pour plus tard : capteur UV de flamme (Hamamatsu UVTron R2868, insensible aux braises et au laser, ~50 € **[À VÉRIFIER : prix]**) ; thermomètre IR MLX90614 (~10 €) pour repérer un point chaud.
 - Lunettes certifiées **EN 207** couvrant 445 nm, OD ≥ 4 (ne pas se fier aux lunettes vertes livrées avec les modules bon marché, dont la protection réelle est souvent insuffisante) **[À VÉRIFIER : références]**. Zone de travail contrôlée : personne sans lunettes dans la pièce pendant un tir.
 - **Pas de protection de la peau nécessaire** en usage normal. Justification : l'œil concentre la lumière sur la rétine (son cristallin multiplie l'éclairement reçu par environ 100 000), alors que la peau ne concentre rien. Les seuils d'exposition admissibles sont donc bien plus élevés pour la peau : de quelques centaines à plusieurs milliers de fois selon la durée et la longueur d'onde (ordre de grandeur ANSI Z136.1 : ~200 mW/cm² pour la peau en exposition longue) **[À VÉRIFIER : valeurs exactes de la norme]**. Ordre de grandeur pour 5 W optiques : un reflet diffus sur du bois donne ~3 mW/cm² à 10 cm, très en dessous du seuil peau. Restent dangereux pour la peau : le **faisceau direct** (jamais les mains dans la zone pendant un tir) et le **reflet spéculaire** sur une surface brillante (métal poli, miroir, verre : à proscrire sans précautions).
 - **Extraction des fumées** (ventilateur 24 V sur une sortie MOSFET commandée, distincte de la pompe d'air assist) pour la découpe de contreplaqué en usage réel. Sans capot, elle aspire près de la zone de travail (hotte ou gaine), ou on travaille dans un local ventilé ou à l'extérieur.
@@ -416,7 +456,8 @@ Alternatives écartées :
 8. Wi-Fi : connexion à la box et au partage de connexion du téléphone, bascule vers le point d'accès de configuration, latence WebSocket, flux caméra (délai d'allumage, images/s, courant caméra coupée = 0 mA).
 9. Influence du flux vidéo sur la gravure : gigue des pas avec et sans flux (contrôle, attendu nul en mode client).
 10. Chaîne de sécurité : AU enfoncé → relais retombé, laser et pompe coupés, TTL à 0, ESP32 informé ; chaque voie testée seule (relais shunté → la voie 2 bloque le TTL ; buffer forcé → la voie 1 coupe la puissance) ; temps de coupure du faisceau mesuré (photodiode ou oscilloscope) ; AU déverrouillé → rien ne redémarre avant « Réarmement » ; fil coupé → arrêt.
-11. Intégration : tracé d'un carré, coupure sur flamme simulée (briquet devant le capteur, laser simulé).
+11. Capteur de flamme : briquet à plusieurs distances (doit déclencher), découpe réelle de contreplaqué (ne doit pas déclencher), temps de réaction mesuré.
+12. Intégration : tracé d'un carré, coupure sur flamme simulée (briquet devant le capteur, laser simulé).
 
 ---
 
@@ -441,7 +482,7 @@ Alternatives écartées :
 | ESP32-CAM | déjà en stock |
 | PCB ×5 + composants | 30–60 € |
 | TMC2209 ×3 | 10–15 € |
-| Pompe d'aquarium | 10–20 € |
+| Électrovanne 24 V + raccords (compresseur déjà possédé) | 10–20 € |
 | Lunettes OD4+ 445 nm + écran orange de tête | 20–40 € |
 | **Total** | **≈ 125–330 €** |
 
