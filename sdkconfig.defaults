@@ -1,0 +1,19 @@
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Partition "factory" de 1,5 Mo (au lieu de 1 Mo) pour laisser de la marge au code camera
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# CPU a 240 MHz
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# PSRAM 4 Mo de l'ESP32-CAM (necessaire pour les images en VGA et plus)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_40M=y
+# Demarre quand meme si la PSRAM est absente (le code bascule alors en petite resolution)
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Tampons Wi-Fi/lwIP en PSRAM pour garder la RAM interne libre
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# Tampons TCP plus grands : meilleur debit pour envoyer les images au hub
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
+CONFIG_LWIP_TCP_WND_DEFAULT=11520
