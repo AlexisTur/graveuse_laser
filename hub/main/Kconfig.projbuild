@@ -4,8 +4,8 @@ menu "Hub - Wi-Fi de la maison"
         string "Nom du Wi-Fi de la maison (SSID)"
         default ""
         help
-            Reseau Wi-Fi auquel le hub se connecte pour servir la page web.
-            Laisser vide : le hub reste seul (page sur http://192.168.4.1/ via ESP32-Projet).
+            Reseau Wi-Fi (2,4 GHz) auquel le hub se connecte pour servir la page web.
+            La camera doit etre connectee au meme reseau.
             Valeur stockee dans sdkconfig, qui n'est pas envoye sur Git.
 
     config HUB_HOME_WIFI_PASSWORD
@@ -17,5 +17,12 @@ menu "Hub - Wi-Fi de la maison"
         default "esp32-hub"
         help
             La page est accessible sur http://<nom>.local/ (mDNS).
+
+    config HUB_CAM_HOSTNAME
+        string "Nom de la camera sur le reseau"
+        default "esp32-cam"
+        help
+            Le hub cherche la camera sous ce nom (mDNS) et la page affiche
+            directement son flux. Doit correspondre a CAM_HOSTNAME de la camera.
 
 endmenu

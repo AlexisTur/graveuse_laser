@@ -1,0 +1,21 @@
+menu "Camera - Wi-Fi de la maison"
+
+    config CAM_WIFI_SSID
+        string "Nom du Wi-Fi de la maison (SSID)"
+        default ""
+        help
+            Reseau Wi-Fi (2,4 GHz) auquel la camera se connecte.
+            Valeur stockee dans sdkconfig, qui n'est pas envoye sur Git.
+
+    config CAM_WIFI_PASSWORD
+        string "Mot de passe du Wi-Fi de la maison"
+        default ""
+
+    config CAM_HOSTNAME
+        string "Nom de la camera sur le reseau"
+        default "esp32-cam"
+        help
+            Le flux est accessible sur http://<nom>.local/ (mDNS).
+            Le hub utilise ce nom pour trouver la camera.
+
+endmenu

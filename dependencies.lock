@@ -23,8 +23,8 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.3.2
-  espressif/esp_websocket_client:
-    component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
+  espressif/mdns:
+    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
     dependencies:
     - name: idf
       require: private
@@ -32,15 +32,15 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.8.0
+    version: 1.15.1
   idf:
     source:
       type: idf
     version: 5.3.6
 direct_dependencies:
 - espressif/esp32-camera
-- espressif/esp_websocket_client
+- espressif/mdns
 - idf
-manifest_hash: 761e3ae85c69f1b94abcbc5d218951db73e132e470216e64bec0cc5070ac6cc8
+manifest_hash: f938a184bbc228ded921934b9f9f4698c4bd58edf7dd2cb8a142e84ab2239f60
 target: esp32
 version: 2.0.0

@@ -1,12 +1,16 @@
 /*
- * ESP32-CAM
- *  - se connecte au reseau Wi-Fi ESP32-Projet cree par l'ESP32 hub
- *  - ouvre un WebSocket vers ws://192.168.4.1/cam
- *  - envoie chaque image JPEG en trame binaire ; le hub la relaie aux navigateurs
+ * ESP32-CAM - flux direct
+ *  - se connecte au Wi-Fi de la maison (identifiants dans menuconfig)
+ *  - s'annonce sur le reseau sous le nom esp32-cam.local (mDNS)
+ *  - sert sa propre page sur http://esp32-cam.local/
+ *  - /ws : WebSocket sur lequel chaque navigateur recoit les images JPEG
+ *    (la page du hub s'y connecte directement : la video ne passe pas par le hub)
+ *  - qualite adaptative : resolution et compression ajustees au debit mesure
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -17,26 +21,21 @@
 #include "esp_timer.h"
 #include "esp_psram.h"
 #include "esp_camera.h"
-#include "esp_websocket_client.h"
-#include "esp_transport.h"
-#include "esp_transport_tcp.h"
-#include "esp_transport_ws.h"
+#include "esp_http_server.h"
 #include "lwip/sockets.h"
+#include "mdns.h"
 
-/* Fonction exportee par tcp_transport mais absente de ses en-tetes publics */
-int esp_transport_get_socket(esp_transport_handle_t t);
+#define WIFI_CONFIGURED   (sizeof(CONFIG_CAM_WIFI_SSID) > 1)
+#define WIFI_RETRY_US     (5 * 1000000)
 
-/* Reseau et serveur du hub */
-#define HUB_SSID    "ESP32-Projet"
-#define HUB_PASS    "motdepasse123"
-#define HUB_WS_URI  "ws://192.168.4.1/cam"
-#define HUB_WS_PATH "/cam"
+static const char *TAG = "cam";
+static httpd_handle_t server = NULL;
 
 /* ---------- Qualite adaptative ----------
  * Avec du mouvement, les images JPEG grossissent et le Wi-Fi sature.
  * Chaque seconde, on mesure le debit reel (images/s et temps d'envoi d'une image) :
- *  - trop lent a cause du reseau -> on descend d'un niveau (2 si on passe sous 5 img/s) ;
- *  - large marge pendant 5 s     -> on remonte d'un niveau.
+ *  - trop lent a cause du reseau pendant 2 s -> on descend d'un niveau (2 si on passe sous 5 img/s) ;
+ *  - large marge pendant 5 s                -> on remonte d'un niveau.
  * Niveau 0 = meilleure image. Les tampons sont alloues pour la VGA : on ne monte jamais au-dessus. */
 #define TARGET_FPS        8      /* objectif, avec de la marge sur le minimum de 5 img/s */
 #define MIN_FPS           5
@@ -55,14 +54,6 @@ static const level_t LEVELS[] = {
 #define NB_LEVELS   (int)(sizeof LEVELS / sizeof LEVELS[0])
 #define QVGA_LEVEL  5            /* premier niveau utilisable sans PSRAM */
 static int level = 0, min_level = 0;
-
-/* Une image doit tenir dans une seule trame WebSocket (le hub refuse les trames fragmentees) */
-#define WS_BUFFER_SIZE    (64 * 1024)
-
-static const char *TAG = "cam";
-static esp_websocket_client_handle_t ws = NULL;
-static esp_transport_handle_t ws_transport = NULL;
-static bool ws_started = false;
 
 /* ---------- Camera (brochage ESP32-CAM AI-Thinker) ---------- */
 #define CAM_PIN_PWDN    32
@@ -132,67 +123,30 @@ static void apply_level(int l)
     level = l;
 }
 
-/* ---------- WebSocket vers le hub ---------- */
-static void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    switch (id) {
-    case WEBSOCKET_EVENT_CONNECTED: {
-        /* Chaque trame part en 2 ecritures (en-tete puis image). Avec l'algorithme de Nagle,
-         * la fin de l'image attend l'accuse de reception differe du hub (jusqu'a ~200 ms).
-         * TCP_NODELAY envoie tout immediatement. */
-        int fd = esp_transport_get_socket(ws_transport), one = 1;
-        if (fd < 0 || setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one) != 0) {
-            ESP_LOGW(TAG, "TCP_NODELAY non applique (socket %d)", fd);
-        }
-        ESP_LOGI(TAG, "Connectee au hub (%s)", HUB_WS_URI);
-        break;
-    }
-    case WEBSOCKET_EVENT_DISCONNECTED:
-        ESP_LOGW(TAG, "Deconnectee du hub, nouvelle tentative...");
-        break;
-    case WEBSOCKET_EVENT_ERROR:
-        ESP_LOGW(TAG, "Erreur WebSocket");
-        break;
-    default:
-        break;
-    }
-}
+/* ---------- Wi-Fi de la maison ---------- */
+static esp_timer_handle_t wifi_retry_timer;
 
-static void ws_init(void)
-{
-    /* Transport cree ici (et non par le client) pour pouvoir acceder a son socket */
-    ws_transport = esp_transport_ws_init(esp_transport_tcp_init());
-    esp_transport_ws_set_path(ws_transport, HUB_WS_PATH);
-    esp_transport_set_default_port(ws_transport, 80);   /* sinon port 0 avec un transport externe */
+static void wifi_retry(void *arg) { esp_wifi_connect(); }
 
-    esp_websocket_client_config_t cfg = {
-        .uri = HUB_WS_URI,
-        .ext_transport = ws_transport,
-        .buffer_size = WS_BUFFER_SIZE,     /* alloue en PSRAM (> 16 Ko) */
-        .reconnect_timeout_ms = 2000,
-        .network_timeout_ms = 5000,
-    };
-    ws = esp_websocket_client_init(&cfg);
-    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
-}
-
-/* ---------- Wi-Fi en station ---------- */
 static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
-        ESP_LOGW(TAG, "Wi-Fi perdu (raison %d), reconnexion a \"%s\"...", e->reason, HUB_SSID);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        esp_wifi_connect();
+        const char *why = e->reason == WIFI_REASON_NO_AP_FOUND ? "reseau introuvable : eteint ou en 5 GHz ?"
+                        : (e->reason == WIFI_REASON_AUTH_FAIL || e->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+                           || e->reason == WIFI_REASON_HANDSHAKE_TIMEOUT) ? "mot de passe refuse ?"
+                        : "connexion perdue";
+        ESP_LOGW(TAG, "Wi-Fi \"%s\" indisponible (raison %d, %s), nouvel essai dans 5 s",
+                 CONFIG_CAM_WIFI_SSID, e->reason, why);
+        if (!esp_timer_is_active(wifi_retry_timer)) esp_timer_start_once(wifi_retry_timer, WIFI_RETRY_US);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
-        ESP_LOGI(TAG, "Connectee a \"%s\", adresse " IPSTR, HUB_SSID, IP2STR(&e->ip_info.ip));
-        if (!ws_started) {                 /* ensuite le client se reconnecte tout seul */
-            esp_websocket_client_start(ws);
-            ws_started = true;
-        }
+        wifi_ap_record_t ap = { 0 };
+        int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+        ESP_LOGI(TAG, "Connectee a \"%s\" (canal %d, signal %d dBm) : flux sur http://" IPSTR "/ et http://%s.local/",
+                 CONFIG_CAM_WIFI_SSID, ap.primary, rssi, IP2STR(&e->ip_info.ip), CONFIG_CAM_HOSTNAME);
     }
 }
 
@@ -200,18 +154,22 @@ static void wifi_init_sta(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    esp_netif_set_hostname(sta, CONFIG_CAM_HOSTNAME);   /* nom affiche dans la liste des appareils de la box */
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_handler, NULL));
+    const esp_timer_create_args_t targs = { .callback = wifi_retry, .name = "wifi_retry" };
+    ESP_ERROR_CHECK(esp_timer_create(&targs, &wifi_retry_timer));
 
     wifi_config_t wc = {
         .sta = {
-            .ssid = HUB_SSID,
-            .password = HUB_PASS,
+            .ssid = CONFIG_CAM_WIFI_SSID,
+            .password = CONFIG_CAM_WIFI_PASSWORD,
             .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+            .sae_pwe_h2e = WPA3_SAE_PWE_BOTH,           /* accepte aussi les box en WPA3 */
         },
     };
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
@@ -219,20 +177,133 @@ static void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     /* Pas d'economie d'energie Wi-Fi : sinon la latence augmente fortement */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    ESP_LOGI(TAG, "Connexion au reseau \"%s\"...", HUB_SSID);
+    ESP_LOGI(TAG, "Connexion au Wi-Fi \"%s\"...", CONFIG_CAM_WIFI_SSID);
+}
+
+/* ---------- mDNS : la camera est accessible sur http://<nom>.local/ ---------- */
+static void mdns_start(void)
+{
+    if (mdns_init() != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS indisponible : utiliser l'adresse IP");
+        return;
+    }
+    mdns_hostname_set(CONFIG_CAM_HOSTNAME);
+    mdns_instance_name_set("ESP32-CAM - flux video");
+    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+}
+
+/* ---------- Page de la camera (la page principale est servie par le hub) ---------- */
+static const char PAGE[] =
+"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+"<title>ESP32-CAM</title>"
+"<body style='font-family:sans-serif;margin:2em'>"
+"<h2>ESP32-CAM - flux direct</h2>"
+"<p id=etat>Connexion...</p>"
+"<p id=cam style='color:#666'></p>"
+"<img id=img style='max-width:100%;background:#222;min-height:120px'>"
+"<script>"
+"const etat=document.getElementById('etat'),img=document.getElementById('img'),cam=document.getElementById('cam');"
+"let n=0,t0=Date.now(),url=null;"
+"function connect(){"
+"const ws=new WebSocket('ws://'+location.host+'/ws');"
+"ws.binaryType='blob';"
+"ws.onopen=()=>{etat.textContent='Connecte, en attente des images...';};"
+"ws.onmessage=e=>{"
+ "if(typeof e.data==='string'){if(e.data.startsWith('stat:'))cam.textContent='Camera : '+e.data.slice(5);return;}"
+ "if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(e.data);img.src=url;n++;"
+ "const dt=(Date.now()-t0)/1000;if(dt>=2){etat.textContent='Connecte - '+(n/dt).toFixed(1)+' images/s, '+(e.data.size/1024).toFixed(1)+' Ko';n=0;t0=Date.now();}"
+"};"
+"ws.onclose=()=>{etat.textContent='Deconnecte, nouvelle tentative...';setTimeout(connect,2000);};"
+"}"
+"connect();"
+"</script></body>";
+
+static esp_err_t index_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
+}
+
+/* ---------- /ws : navigateurs ---------- */
+static esp_err_t ws_handler(httpd_req_t *req)
+{
+    if (req->method == HTTP_GET) {
+        ESP_LOGI(TAG, "Navigateur connecte (socket %d)", httpd_req_to_sockfd(req));
+        return ESP_OK;
+    }
+    /* Les navigateurs n'envoient rien d'utile : on lit et on ignore */
+    httpd_ws_frame_t f = { 0 };
+    esp_err_t ret = httpd_ws_recv_frame(req, &f, 0);
+    if (ret != ESP_OK || f.len == 0) return ret;
+    if (f.len > 512) return ESP_FAIL;
+    uint8_t buf[513];
+    f.payload = buf;
+    return httpd_ws_recv_frame(req, &f, f.len);
+}
+
+/* Chaque trame WebSocket part en 2 ecritures (en-tete puis image). Sans TCP_NODELAY,
+ * l'algorithme de Nagle retient la fin de l'image jusqu'a l'accuse de reception
+ * differe du navigateur (jusqu'a ~200 ms par image). */
+static esp_err_t on_open(httpd_handle_t hd, int fd)
+{
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    return ESP_OK;
+}
+
+static void start_webserver(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.lru_purge_enable = true;      /* libere le plus vieux socket si tout est plein */
+    config.send_wait_timeout = 3;        /* un navigateur bloque ne fige pas le flux trop longtemps */
+    config.open_fn = on_open;
+    ESP_ERROR_CHECK(httpd_start(&server, &config));
+
+    httpd_uri_t index_uri = { .uri = "/", .method = HTTP_GET, .handler = index_get };
+    httpd_uri_t ws_uri = {
+        .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
+    };
+    httpd_register_uri_handler(server, &index_uri);
+    httpd_register_uri_handler(server, &ws_uri);
+}
+
+/* Liste les sockets WebSocket ouverts ; renvoie leur nombre */
+static size_t ws_viewers(int *ws_fds, size_t max)
+{
+    int fds[CONFIG_LWIP_MAX_SOCKETS];
+    size_t nb = CONFIG_LWIP_MAX_SOCKETS, n = 0;
+    if (!server || httpd_get_client_list(server, &nb, fds) != ESP_OK) return 0;
+    for (size_t i = 0; i < nb && n < max; i++) {
+        if (httpd_ws_get_fd_info(server, fds[i]) == HTTPD_WS_CLIENT_WEBSOCKET) ws_fds[n++] = fds[i];
+    }
+    return n;
+}
+
+/* Envoie une trame a chaque navigateur ; renvoie le nombre d'envois reussis.
+ * Seule stream_task envoie : pas de risque que deux trames s'entremelent. */
+static int send_to_viewers(httpd_ws_type_t type, const uint8_t *data, size_t len)
+{
+    int fds[CONFIG_LWIP_MAX_SOCKETS], ok = 0;
+    size_t n = ws_viewers(fds, CONFIG_LWIP_MAX_SOCKETS);
+    httpd_ws_frame_t f = { .type = type, .payload = (uint8_t *)data, .len = len, .final = true };
+    for (size_t i = 0; i < n; i++) {
+        if (httpd_ws_send_frame_async(server, fds[i], &f) == ESP_OK) ok++;
+        else ESP_LOGW(TAG, "Envoi echoue vers le navigateur (socket %d)", fds[i]);
+    }
+    return ok;
 }
 
 /* ---------- Envoi du flux ---------- */
 /* Statistiques d'une fenetre de mesure d'1 seconde */
 typedef struct {
-    int frames, too_big;
+    int frames;
     int64_t t0, send_us, cap_us;
     size_t bytes;
 } win_t;
 
 static void win_reset(win_t *w) { memset(w, 0, sizeof *w); w->t0 = esp_timer_get_time(); }
 
-/* Decide du niveau a partir de la derniere seconde, et envoie l'etat a la page */
+/* Decide du niveau a partir de la derniere seconde, et envoie l'etat aux navigateurs */
 static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_raise_until)
 {
     int64_t now = esp_timer_get_time();
@@ -245,13 +316,9 @@ static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_rai
 
     /* Le reseau est le facteur limitant si l'envoi prend plus de la moitie du budget d'une image.
      * Sinon (capture lente, ex. faible lumiere), baisser la qualite n'aiderait pas. */
-    bool net_limited = send_ms > 0.5f * budget_ms || w->too_big;
+    bool net_limited = send_ms > 0.5f * budget_ms;
 
-    if (w->too_big) {
-        apply_level(level + 2);                    /* image trop lourde pour une trame : tout de suite */
-        *good_windows = *bad_windows = 0;
-        *no_raise_until = now + 10000000;
-    } else if (fps < TARGET_FPS && net_limited) {
+    if (fps < TARGET_FPS && net_limited) {
         /* 2 secondes lentes de suite : un pic Wi-Fi isole ne fait pas baisser la qualite */
         if (++*bad_windows >= 2) {
             apply_level(level + (fps < MIN_FPS ? 2 : 1));
@@ -274,17 +341,17 @@ static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_rai
                      "stat:%s q%d | %.1f img/s | %.1f Ko/image | envoi %.0f ms | capture %.0f ms",
                      LEVELS[level].name, LEVELS[level].quality, fps, kb, send_ms, cap_ms);
     ESP_LOGI(TAG, "%s", msg + 5);
-    esp_websocket_client_send_text(ws, msg, n, pdMS_TO_TICKS(500));
+    send_to_viewers(HTTPD_WS_TYPE_TEXT, (const uint8_t *)msg, n);
 }
 
 static void stream_task(void *arg)
 {
     win_t w;
-    int good_windows = 0, bad_windows = 0;
+    int good_windows = 0, bad_windows = 0, fd;
     int64_t no_raise_until = 0;
     win_reset(&w);
     while (1) {
-        if (!esp_websocket_client_is_connected(ws)) {
+        if (ws_viewers(&fd, 1) == 0) {          /* personne ne regarde : on ne capture pas */
             vTaskDelay(pdMS_TO_TICKS(200));
             win_reset(&w);
             continue;
@@ -297,11 +364,7 @@ static void stream_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        if (fb->len > WS_BUFFER_SIZE) {
-            w.too_big++;                     /* image trop lourde : on saute et on baisse le niveau */
-        } else if (esp_websocket_client_send_bin(ws, (const char *)fb->buf, fb->len, pdMS_TO_TICKS(3000)) < 0) {
-            ESP_LOGW(TAG, "Envoi de l'image echoue");
-        } else {
+        if (send_to_viewers(HTTPD_WS_TYPE_BINARY, fb->buf, fb->len) > 0) {
             w.frames++;
             w.bytes   += fb->len;
             w.cap_us  += t_cap - t;
@@ -327,7 +390,12 @@ void app_main(void)
         ESP_LOGE(TAG, "Pas de camera : rien a envoyer, verifier la nappe du capteur");
         return;
     }
-    ws_init();
+    if (!WIFI_CONFIGURED) {
+        ESP_LOGE(TAG, "Aucun Wi-Fi configure (menuconfig > \"Camera - Wi-Fi de la maison\")");
+        return;
+    }
     wifi_init_sta();
+    mdns_start();
+    start_webserver();
     xTaskCreate(stream_task, "stream", 4096, NULL, 5, NULL);
 }

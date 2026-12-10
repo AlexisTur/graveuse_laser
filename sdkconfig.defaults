@@ -1,5 +1,8 @@
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
+# Serveur WebSocket : la camera sert elle-meme le flux aux navigateurs
+CONFIG_HTTPD_WS_SUPPORT=y
+
 # Partition "factory" de 1,5 Mo (au lieu de 1 Mo) pour laisser de la marge au code camera
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 
@@ -17,3 +20,6 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # Tampons TCP plus grands : meilleur debit pour envoyer les images au hub
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
 CONFIG_LWIP_TCP_WND_DEFAULT=11520
+
+# Les navigateurs de PC envoient des en-tetes plus longs que la limite par defaut (512 octets) : erreur 431
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
