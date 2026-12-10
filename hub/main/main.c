@@ -1,7 +1,9 @@
 /*
  * ESP32 "hub"
- *  - cree le reseau Wi-Fi ESP32-Projet (point d'acces, 192.168.4.1)
- *  - sert la page web sur http://192.168.4.1/
+ *  - cree le reseau Wi-Fi ESP32-Projet (point d'acces, 192.168.4.1) pour la camera
+ *  - se connecte au Wi-Fi de la maison s'il est configure dans menuconfig
+ *  - sert la page web sur son adresse de la maison, sur http://esp32-hub.local/
+ *    et sur http://192.168.4.1/
  *  - /cam : WebSocket sur lequel l'ESP32-CAM pousse ses images JPEG
  *  - /ws  : WebSocket des navigateurs, qui recoivent chaque image relayee
  */
@@ -22,6 +24,7 @@
 #include "nvs_flash.h"
 #include "esp_http_server.h"
 #include "lwip/sockets.h"
+#include "mdns.h"
 
 #define AP_SSID     "ESP32-Projet"
 #define AP_PASS     "motdepasse123"    /* 8 caracteres minimum */
@@ -44,29 +47,71 @@ static QueueHandle_t frame_q;          /* 1 image en attente d'envoi */
 static SemaphoreHandle_t slot_free;    /* rendu par relay_task des qu'il prend une image */
 static SemaphoreHandle_t viewers_lock; /* un seul envoi a la fois vers les navigateurs */
 
-/* ---------- Wi-Fi en point d'acces ---------- */
+/* ---------- Wi-Fi : point d'acces pour la camera + station sur le Wi-Fi de la maison ----------
+ * Le point d'acces ESP32-Projet reste toujours actif : la camera s'y connecte directement.
+ * Si un Wi-Fi maison est configure (menuconfig > "Hub - Wi-Fi de la maison"), le hub s'y
+ * connecte aussi et sert la page sur son adresse de la maison et sur http://<nom>.local/.
+ * Attention : en mode AP + station, le point d'acces prend le canal de la box. */
+#define HOME_WIFI_ENABLED   (sizeof(CONFIG_HUB_HOME_WIFI_SSID) > 1)
+/* Chaque tentative balaie tous les canaux : le point d'acces change de canal et la camera
+ * perd des images. Si le reseau reste introuvable, on espace les essais : 15 s, 30 s, 1 min, 2 min. */
+#define HOME_RETRY_MIN_US   (15 * 1000000LL)
+#define HOME_RETRY_MAX_US   (120 * 1000000LL)
+
+static esp_timer_handle_t home_retry_timer;
+static int64_t home_retry_us = HOME_RETRY_MIN_US;
+
+static void home_retry(void *arg) { esp_wifi_connect(); }
+
 static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (id == WIFI_EVENT_AP_STACONNECTED) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         wifi_event_ap_staconnected_t *e = (wifi_event_ap_staconnected_t *)data;
         ESP_LOGI(TAG, "Client Wi-Fi connecte : " MACSTR, MAC2STR(e->mac));
-    } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
         wifi_event_ap_stadisconnected_t *e = (wifi_event_ap_stadisconnected_t *)data;
         ESP_LOGI(TAG, "Client Wi-Fi deconnecte : " MACSTR, MAC2STR(e->mac));
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        ESP_LOGI(TAG, "Connexion au Wi-Fi de la maison \"%s\"...", CONFIG_HUB_HOME_WIFI_SSID);
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
+        const char *why = e->reason == WIFI_REASON_NO_AP_FOUND ? "reseau introuvable : eteint ou en 5 GHz ?"
+                        : (e->reason == WIFI_REASON_AUTH_FAIL || e->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+                           || e->reason == WIFI_REASON_HANDSHAKE_TIMEOUT) ? "mot de passe refuse ?"
+                        : "connexion perdue";
+        ESP_LOGW(TAG, "Wi-Fi de la maison indisponible (raison %d, %s), nouvel essai dans %lld s",
+                 e->reason, why, home_retry_us / 1000000);
+        if (!esp_timer_is_active(home_retry_timer)) {
+            esp_timer_start_once(home_retry_timer, home_retry_us);
+            home_retry_us = home_retry_us * 2 > HOME_RETRY_MAX_US ? HOME_RETRY_MAX_US : home_retry_us * 2;
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
+        home_retry_us = HOME_RETRY_MIN_US;              /* connexion reussie : delai remis a zero */
+        uint8_t ch; wifi_second_chan_t ch2;
+        esp_wifi_get_channel(&ch, &ch2);
+        ESP_LOGI(TAG, "Connecte a \"%s\" (canal %d) : page sur http://" IPSTR "/ et http://%s.local/",
+                 CONFIG_HUB_HOME_WIFI_SSID, ch, IP2STR(&e->ip_info.ip), CONFIG_HUB_HOSTNAME);
     }
 }
 
-static void wifi_init_softap(void)
+static void wifi_init(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    esp_netif_set_hostname(sta, CONFIG_HUB_HOSTNAME);   /* nom affiche dans la liste des appareils de la box */
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_handler, NULL));
+    const esp_timer_create_args_t targs = { .callback = home_retry, .name = "home_retry" };
+    ESP_ERROR_CHECK(esp_timer_create(&targs, &home_retry_timer));
 
-    wifi_config_t wc = {
+    wifi_config_t ap = {
         .ap = {
             .ssid = AP_SSID,
             .ssid_len = strlen(AP_SSID),
@@ -76,10 +121,45 @@ static void wifi_init_softap(void)
             .authmode = WIFI_AUTH_WPA2_PSK,
         },
     };
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wc));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(HOME_WIFI_ENABLED ? WIFI_MODE_APSTA : WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+
+    /* Une seule radio pour les deux reseaux : sans ce reglage, le point d'acces passe en 40 MHz
+     * alors que la box reste en 20 MHz, et la radio change de largeur en permanence
+     * (blocages d'1 s et coupures de la camera). Tout en 20 MHz. */
+    esp_err_t bw = esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+    if (bw == ESP_OK && HOME_WIFI_ENABLED) bw = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+    if (bw != ESP_OK) ESP_LOGW(TAG, "Largeur 20 MHz non appliquee : %s", esp_err_to_name(bw));
+
+    if (HOME_WIFI_ENABLED) {
+        wifi_config_t st = {
+            .sta = {
+                .ssid = CONFIG_HUB_HOME_WIFI_SSID,
+                .password = CONFIG_HUB_HOME_WIFI_PASSWORD,
+                .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+                .sae_pwe_h2e = WPA3_SAE_PWE_BOTH,       /* accepte aussi les box en WPA3 */
+            },
+        };
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &st));
+    } else {
+        ESP_LOGW(TAG, "Aucun Wi-Fi maison configure (menuconfig > \"Hub - Wi-Fi de la maison\")");
+    }
+
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_LOGI(TAG, "Reseau Wi-Fi \"%s\" cree, page sur http://192.168.4.1/", AP_SSID);
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));      /* pas d'economie d'energie : latence minimale */
+    ESP_LOGI(TAG, "Reseau Wi-Fi \"%s\" cree pour la camera, page aussi sur http://192.168.4.1/", AP_SSID);
+}
+
+/* ---------- mDNS : la page est accessible sur http://<nom>.local/ ---------- */
+static void mdns_start(void)
+{
+    if (mdns_init() != ESP_OK) {
+        ESP_LOGW(TAG, "mDNS indisponible : utiliser l'adresse IP");
+        return;
+    }
+    mdns_hostname_set(CONFIG_HUB_HOSTNAME);
+    mdns_instance_name_set("ESP32 hub - flux ESP32-CAM");
+    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
 }
 
 /* ---------- Page web ---------- */
@@ -293,7 +373,8 @@ void app_main(void)
     xSemaphoreGive(slot_free);
     viewers_lock = xSemaphoreCreateMutex();
 
-    wifi_init_softap();
+    wifi_init();
+    mdns_start();
     start_webserver();
     xTaskCreate(relay_task, "relay", 4096, NULL, 5, NULL);
 }
