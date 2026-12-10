@@ -11,12 +11,22 @@
 -->
 <link rel="stylesheet" href="style.css">
 <style>
-  .grille { display: grid; grid-template-columns: 640px 1fr; gap: 1rem; align-items: start; }
-  .gauche, .droite { display: grid; gap: .8rem; }
+  /* ---------- Mise en page adaptee a l'ecran ----------
+   * Grand ecran (> 900 px) : video a gauche, aussi grande que possible ; commandes a droite.
+   * Tablette (600 - 900 px) : video en haut sur toute la largeur, commandes sur 2 colonnes dessous.
+   * Telephone (< 600 px)    : tout en une colonne, boutons de deplacement agrandis pour le doigt. */
+  main.grille { max-width: 1600px; }
+  .grille { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 380px); gap: 1rem; align-items: start; }
+  .gauche, .droite { display: grid; gap: .8rem; min-width: 0; }
 
-  /* ---------- Video a taille fixe ---------- */
+  /* ---------- Video : format 4/3, elle remplit la largeur disponible sans depasser la hauteur de l'ecran ----------
+   * --haut-libre : hauteur prise par le bandeau, les marges et la ligne d'infos sous la video. */
   .video {
-    position: relative; width: 640px; height: 480px; max-width: 100%;
+    --haut-libre: 11rem;
+    position: relative; justify-self: center; aspect-ratio: 4 / 3;
+    width: min(100%, calc((100vh - var(--haut-libre)) * 4 / 3));
+    width: min(100%, calc((100dvh - var(--haut-libre)) * 4 / 3));   /* dvh : barre d'adresse mobile comprise */
+    min-width: min(100%, 320px);
     background: #000; border: 1px solid var(--laser); border-radius: 4px; overflow: hidden; box-shadow: var(--lueur);
   }
   .video img { width: 100%; height: 100%; object-fit: contain; display: block; }
@@ -38,8 +48,8 @@
   .video:not(.recoit) .badge { display: none; }
   .actions { position: absolute; right: 14px; bottom: 14px; z-index: 2; display: flex; gap: .4rem; }
   .actions .bouton { font-size: .8rem; padding: .3rem .65rem; background: rgba(7,8,10,.8); }
-  .video:fullscreen { width: 100vw; height: 100vh; max-width: none; border: 0; border-radius: 0; }
-  .infos-cam { display: flex; gap: 1.2rem; flex-wrap: wrap; font: .8rem var(--mono); color: var(--doux); }
+  .video:fullscreen { width: 100vw; height: 100vh; aspect-ratio: auto; max-width: none; border: 0; border-radius: 0; }
+  .infos-cam { display: flex; gap: .3rem 1.2rem; flex-wrap: wrap; justify-content: center; font: .8rem var(--mono); color: var(--doux); }
   .infos-cam b { color: var(--laser-chaud); font-weight: 600; }
 
   /* ---------- Croix directionnelle ---------- */
@@ -72,11 +82,26 @@
   .fdc div.appuye::before { background: var(--laser-chaud); box-shadow: 0 0 8px var(--laser-chaud); }
   .fdc small { color: var(--doux); font-size: .72rem; }
 
-  @media (max-width: 1000px) {
-    .grille { grid-template-columns: 1fr; justify-items: center; }
-    .gauche, .droite { width: 640px; max-width: 100%; }
+  /* Tablette, ou ecran etroit : une colonne, la video d'abord */
+  @media (max-width: 900px) {
+    .grille { grid-template-columns: minmax(0, 1fr); }
+    .video { --haut-libre: 16rem; }          /* laisse voir le haut des commandes sous la video */
+    .droite { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .droite .panneau:first-child { grid-row: span 2; }   /* deplacement a gauche, le reste a droite */
   }
-  @media (max-width: 680px) { .video { height: auto; aspect-ratio: 4 / 3; } }
+  /* Telephone : une seule colonne, boutons plus grands */
+  @media (max-width: 600px) {
+    .video { width: 100%; min-width: 0; }   /* toute la largeur : la page defile en hauteur */
+    .droite { grid-template-columns: minmax(0, 1fr); }
+    .droite .panneau:first-child { grid-row: auto; }
+    .croix { grid-template-columns: repeat(3, 3.9rem); grid-template-rows: repeat(3, 3.9rem); }
+    .axe-z { grid-template-rows: 3.9rem 3.9rem; width: 3.9rem; }
+    .actions .bouton { padding: .45rem .7rem; }
+  }
+  /* Telephone a l'horizontale : la video prend la hauteur de l'ecran */
+  @media (max-height: 500px) and (orientation: landscape) {
+    .video { --haut-libre: 4.5rem; }
+  }
 </style>
 </head>
 <body data-page="principale">

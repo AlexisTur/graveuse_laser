@@ -23,3 +23,9 @@ CONFIG_LWIP_TCP_WND_DEFAULT=11520
 
 # Les navigateurs de PC envoient des en-tetes plus longs que la limite par defaut (512 octets) : erreur 431
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+
+# Flux video : tampon d'envoi TCP plus grand (plusieurs images en vol -> une perte est reparee
+# par retransmission rapide au lieu d'attendre le delai), et delai de retransmission plus court.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_RTO_TIME=500
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=64

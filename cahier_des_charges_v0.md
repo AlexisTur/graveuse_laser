@@ -316,7 +316,7 @@ Rien à faire sur l'air assist en phase 1 (compresseur disponible à Noël). Ce 
 | F6 | Interface locale minimale : LEDs d'état (alimentations, chaîne de sécurité, Wi-Fi), buzzer, bouton de réarmement | M | Chaque état visible ou audible |
 | F7 | Lire/écrire des fichiers sur micro-SD (FAT32) | M | Écriture d'un journal + lecture d'un fichier |
 | F8 | **Tout piloter à distance** depuis un téléphone en Wi-Fi | M | Android + iOS, sans installation, latence de commande < 200 ms |
-| F9 | Afficher la caméra de surveillance sur le téléphone, **image propre en priorité** (V0.6) | M | Image VGA nette (texte de 5 mm lisible sur la plaque) ; **≥ 1 img/s garanti**, ≥ 5 img/s visé ; latence < 1 s **[À DÉCIDER : seuils, §3.1]** |
+| F9 | Afficher la caméra de surveillance sur le téléphone, **meilleure image possible** (V0.6) | M | **≥ 3 img/s** en fonctionnement habituel ; au-dessus, la caméra monte en résolution aussi haut que le Wi-Fi le permet (jusqu'à 1600 × 1200) ; latence < 1 s. **DÉCIDÉ** (décembre 2026) |
 | F10 | Allumer/éteindre la caméra à distance (économie d'énergie) | S | Conso caméra = 0 mA quand coupée |
 | F11 | ~~Mesurer la consommation~~ : **retiré en V0.4** (INA226 supprimé) | — | Consommation mesurée à la main pour le rapport (§6.5) |
 | F12 | **Chaîne de sécurité matérielle** : capot, arrêt d'urgence, flamme, chien de garde → laser coupé et verrouillé, indépendamment du logiciel | M (sécurité) | Coupure < 10 ms **[À MESURER]** ; aucune reprise sans réarmement physique ; réarmement refusé si le PWM est actif (§6.1, §7) |
@@ -343,7 +343,8 @@ Toutes les pages sont servies par l'ESP principal. Elles partagent le même band
 #### Page principale
 | Élément | Contenu | Exigence |
 |---|---|---|
-| Vidéo | Flux de la caméra à taille fixe (640 × 480), image propre en priorité | F9 |
+| Vidéo | Flux de la caméra au format 4/3, aussi grand que l'écran le permet ; meilleure image possible à ≥ 3 img/s | F9 |
+| Mise en page | **S'adapte à l'écran** : ordinateur (vidéo à gauche, commandes à droite), tablette (vidéo en haut, commandes sur 2 colonnes), téléphone (une colonne, gros boutons) | — |
 | Croix directionnelle | 4 flèches X/Y + 2 boutons Z+/Z−, sélecteur de pas **1** / **10** | F19 |
 | Ventilateur | Bouton allumé/éteint, qui reflète l'état réel | F20 |
 | État Wi-Fi | Connecté / point d'accès de configuration / déconnecté, réseau, signal | F21 |
@@ -364,7 +365,7 @@ Toutes les pages sont servies par l'ESP principal. Elles partagent le même band
 | Veille | Mode économe (F13) |
 
 Points d'attention :
-- **Qualité « propre pour une img/s »** (formulation de l'équipe) : on comprend que la **netteté de l'image passe avant la fluidité**, quitte à descendre vers 1 img/s si le Wi-Fi est mauvais **[À DÉCIDER : confirmer]**. Conséquence sur la qualité adaptative de la caméra : garder la résolution VGA et jouer d'abord sur la compression JPEG et le nombre d'images par seconde (le prototype fait l'inverse : il réduit la résolution jusqu'à 160 × 120 pour garder ≥ 5 img/s).
+- **Qualité de l'image — DÉCIDÉ (décembre 2026)** : la meilleure qualité possible avec un **minimum de 3 img/s**. La caméra mesure chaque seconde le débit typique (médiane des dernières images) et choisit son niveau : de 1600 × 1200 à 320 × 240, avec la compression JPEG. Elle descend sous 3,5 img/s et remonte au-dessus de 6 img/s. Les blocages Wi-Fi isolés (1 à 3 s), qui touchent toutes les résolutions, ne font pas baisser la qualité. Mesure du prototype (box à 2 m, 2,4 GHz, −57 dBm) : la caméra reste en VGA, à 5,7 img/s en moyenne ; le Wi-Fi ne permet pas plus haut. Les blocages ont été réduits en agrandissant le tampon d'envoi TCP (32 Ko) et en raccourcissant le délai de retransmission (500 ms).
 - **Pas de la croix** : 1 et 10 **mm** **[À VÉRIFIER : unité]**. Le pas de 10 mm sur Z est grand par rapport à la course : prévoir peut-être 0,1 / 1 sur Z **[À DÉCIDER]**.
 - **Son sur la page** : les navigateurs bloquent le son tant que l'utilisateur n'a pas touché la page. Il faut un bouton « activer le son » à l'ouverture. Le son ne sort pas si la page est en arrière-plan ou le téléphone verrouillé : **le buzzer de la machine reste l'alerte principale**, la page est un complément. Une vraie notification (même téléphone verrouillé) demanderait un service extérieur **[C : phase 2]**.
 - **Le téléphone n'acquitte que l'alerte affichée**, jamais la chaîne de sécurité (réarmement physique, §6.1).
@@ -779,6 +780,6 @@ Leviers si ça déborde (du moins pénalisant au plus pénalisant) :
 11. Interrupteur à clé : on le garde ?
 12. Connecteur d'extension écran : SPI ou UART, selon les broches restantes ?
 13. Chaîne de sécurité : schéma détaillé à valider (choix de la bascule, du chien de garde, de l'interrupteur de puissance), puis maquette sur breadboard.
-14. (V0.6) « Qualité propre pour une img/s » : confirmer que la netteté passe avant la fluidité, et fixer le minimum (1 img/s ?) et l'objectif (5 img/s ?).
+14. ~~(V0.6) « Qualité propre pour une img/s »~~ → **réglé** : meilleure qualité possible, minimum 3 img/s (§3.1).
 15. (V0.6) Croix directionnelle : pas en mm ? Mêmes pas (1 / 10) pour Z, ou plus fins ?
 16. (V0.6) Vidéo : WebSocket (validé par le prototype) ou MJPEG ?

@@ -90,8 +90,20 @@ body.mode-demo .demo { display: flex; }
 }
 .son[hidden] { display: none; }
 
+/* Ecrans etroits : bandeau sur plusieurs lignes, marges reduites */
 @media (max-width: 720px) {
-  header { padding: .7rem 1rem; }
+  header { padding: .6rem .75rem; gap: .5rem .8rem; }
+  nav { overflow-x: auto; }                     /* les onglets defilent plutot que de deborder */
+  nav a { padding: .45rem .7rem; white-space: nowrap; }
   .etats { margin-left: 0; width: 100%; }
-  main { padding: 1rem .75rem; }
+  main { padding: .75rem .5rem 1.5rem; }
+  .panneau { padding: .8rem .75rem; }
+  /* Bouton "son" : bande en bas de l'ecran, et place reservee en fin de page pour ne rien cacher */
+  .son { left: .5rem; right: .5rem; bottom: .5rem; }
+  body:has(.son:not([hidden])) main { padding-bottom: 4.5rem; }
+}
+/* Ecran tactile : pas d'effet de survol qui reste "colle" apres un appui */
+@media (hover: none) {
+  .bouton:hover:not(:disabled) { border-color: var(--bord); box-shadow: none; }
+  .bouton.allume:hover { border-color: var(--laser-chaud); }
 }

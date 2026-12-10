@@ -44,32 +44,41 @@
 static const char *TAG = "cam";
 static httpd_handle_t server = NULL;
 
-/* ---------- Qualite adaptative ----------
- * Avec du mouvement, les images JPEG grossissent et le Wi-Fi sature.
- * Chaque seconde, on mesure le debit reel (images/s et temps d'envoi d'une image) :
- *  - trop lent a cause du reseau pendant 2 s -> on descend d'un niveau (2 si on passe sous 5 img/s) ;
- *  - large marge pendant 5 s                -> on remonte d'un niveau.
- * Niveau 0 = meilleure image. Les tampons sont alloues pour la VGA : on ne monte jamais au-dessus. */
-#define TARGET_FPS        8      /* objectif, avec de la marge sur le minimum de 5 img/s */
-#define MIN_FPS           5
+/* ---------- Qualite adaptative : la meilleure image possible, au moins 3 img/s ----------
+ * Priorite a la qualite (choix de l'equipe, decembre 2026) : on monte aussi haut que possible
+ * en resolution, tant que le flux tient au moins MIN_FPS images par seconde.
+ * Chaque seconde, on mesure le debit reel (images/s, capture + envoi compris) :
+ *  - sous LOWER_FPS pendant 2 s       -> on descend d'un niveau (2 si on tombe sous 2 img/s) ;
+ *  - au-dessus de RAISE_FPS pendant 5 s -> on remonte d'un niveau.
+ * L'ecart entre LOWER_FPS et RAISE_FPS evite de changer sans arret : un niveau de plus coute environ
+ * 1,5 fois plus cher, donc a 6 img/s on retombe vers 4 img/s apres la montee, au-dessus du seuil de descente.
+ * La lenteur peut venir du Wi-Fi OU du capteur (plus lent en haute resolution, ou en faible lumiere) :
+ * dans les deux cas, descendre d'un niveau aide. */
+#define MIN_FPS     3.0f     /* minimum demande */
+#define LOWER_FPS   3.5f     /* on descend en dessous : petite marge sur le minimum */
+#define RAISE_FPS   6.0f     /* on remonte au-dessus */
 
-/* Echelle de qualite, de la meilleure (0) a la plus legere (7).
+/* Echelle de qualite, de la meilleure (0) a la plus legere.
  * quality = qualite JPEG du capteur OV2640 : PLUS le nombre est GRAND, plus l'image est compressee
- * (plus legere, moins nette). Pour changer le compromis netete / fluidite, c'est ce tableau qu'on modifie
- * (cahier des charges V0.6 : "image propre en priorite" -> garder la VGA plus longtemps). */
+ * (plus legere, moins nette). En dessous de 10, les images deviennent tres lourdes pour un gain peu visible.
+ * Les tampons sont dimensionnes pour le niveau 0 (UXGA : 1600 x 1200 / 5 = 384 Ko par image, en PSRAM). */
 typedef struct { framesize_t size; int quality; const char *name; } level_t;
 static const level_t LEVELS[] = {
-    { FRAMESIZE_VGA,   12, "VGA 640x480"   },
-    { FRAMESIZE_VGA,   18, "VGA 640x480"   },
-    { FRAMESIZE_VGA,   25, "VGA 640x480"   },
-    { FRAMESIZE_HVGA,  20, "HVGA 480x320"  },
-    { FRAMESIZE_HVGA,  28, "HVGA 480x320"  },
-    { FRAMESIZE_QVGA,  18, "QVGA 320x240"  },
-    { FRAMESIZE_QVGA,  28, "QVGA 320x240"  },
-    { FRAMESIZE_QQVGA, 25, "QQVGA 160x120" },
+    { FRAMESIZE_UXGA,  10, "UXGA 1600x1200" },
+    { FRAMESIZE_UXGA,  14, "UXGA 1600x1200" },
+    { FRAMESIZE_XGA,   10, "XGA 1024x768"   },
+    { FRAMESIZE_XGA,   14, "XGA 1024x768"   },
+    { FRAMESIZE_SVGA,  10, "SVGA 800x600"   },
+    { FRAMESIZE_SVGA,  14, "SVGA 800x600"   },
+    { FRAMESIZE_VGA,   10, "VGA 640x480"    },
+    { FRAMESIZE_VGA,   15, "VGA 640x480"    },
+    { FRAMESIZE_VGA,   22, "VGA 640x480"    },
+    { FRAMESIZE_QVGA,  15, "QVGA 320x240"   },
+    { FRAMESIZE_QVGA,  25, "QVGA 320x240"   },
 };
 #define NB_LEVELS   (int)(sizeof LEVELS / sizeof LEVELS[0])
-#define QVGA_LEVEL  5            /* premier niveau utilisable sans PSRAM */
+#define START_LEVEL 6            /* demarrage en VGA q10 : image tout de suite, puis on monte si ca passe */
+#define QVGA_LEVEL  9            /* premier niveau utilisable sans PSRAM */
 static int level = 0;           /* niveau en cours */
 static int min_level = 0;       /* meilleur niveau autorise : 0 avec PSRAM, QVGA_LEVEL sans */
 
@@ -106,9 +115,9 @@ static esp_err_t camera_init(void)
         .ledc_channel = LEDC_CHANNEL_0,
 
         .pixel_format = PIXFORMAT_JPEG,
-        /* La taille initiale fixe la taille des tampons : VGA (le plus grand niveau).
-         * Sans PSRAM : QVGA, 1 tampon en RAM interne. */
-        .frame_size   = psram ? FRAMESIZE_VGA : FRAMESIZE_QVGA,
+        /* La taille initiale fixe la taille des tampons : celle du niveau 0 (le plus grand), puis on
+         * passe au niveau de depart (START_LEVEL). Sans PSRAM : QVGA, 1 tampon en RAM interne. */
+        .frame_size   = psram ? LEVELS[0].size : FRAMESIZE_QVGA,
         .jpeg_quality = psram ? LEVELS[0].quality : LEVELS[QVGA_LEVEL].quality,
         .fb_count     = psram ? 2 : 1,
         .fb_location  = psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM,
@@ -128,6 +137,12 @@ static esp_err_t camera_init(void)
     return ESP_OK;
 }
 
+static void apply_level(int l);
+/* Appelee une fois apres camera_init : niveau de depart (VGA), qui donne une image tout de suite */
+static void camera_start_level(void) { apply_level(START_LEVEL); }
+
+static void hist_clear(void);   /* definie plus bas, avec les statistiques */
+
 /* Passe au niveau l (borne entre min_level et le dernier niveau). La resolution n'est changee
  * que si elle differe : c'est l'operation la plus lente du capteur. */
 static void apply_level(int l)
@@ -141,6 +156,7 @@ static void apply_level(int l)
     ESP_LOGI(TAG, "Niveau %d -> %d : %s, qualite JPEG %d",
              level, l, LEVELS[l].name, LEVELS[l].quality);
     level = l;
+    hist_clear();       /* les durees mesurees a l'ancien niveau ne valent plus */
 }
 
 /* ---------- Wi-Fi de la maison ---------- */
@@ -312,7 +328,12 @@ static int send_to_viewers(httpd_ws_type_t type, const uint8_t *data, size_t len
     httpd_ws_frame_t f = { .type = type, .payload = (uint8_t *)data, .len = len, .final = true };
     for (size_t i = 0; i < n; i++) {
         if (httpd_ws_send_frame_async(server, fds[i], &f) == ESP_OK) ok++;
-        else ESP_LOGW(TAG, "Envoi echoue vers le navigateur (socket %d)", fds[i]);
+        else {
+            /* L'image a pu partir en partie : les trames suivantes seraient illisibles pour ce navigateur.
+             * On ferme sa connexion ; la page se reconnecte d'elle-meme 2 s plus tard. */
+            ESP_LOGW(TAG, "Envoi echoue vers le navigateur (socket %d) : connexion fermee", fds[i]);
+            httpd_sess_trigger_close(server, fds[i]);
+        }
     }
     return ok;
 }
@@ -321,49 +342,111 @@ static int send_to_viewers(httpd_ws_type_t type, const uint8_t *data, size_t len
 /* Statistiques d'une fenetre de mesure d'1 seconde */
 typedef struct {
     int frames;
+    int fails;                      /* captures en echec (ex. image plus lourde que le tampon) */
     int64_t t0, send_us, cap_us;
     size_t bytes;
 } win_t;
 
 static void win_reset(win_t *w) { memset(w, 0, sizeof *w); w->t0 = esp_timer_get_time(); }
 
+/* Historique des durees des dernieres images (capture + envoi), au niveau en cours.
+ * Sa MEDIANE donne le debit "typique" : elle ignore les blocages Wi-Fi isoles (1 a 2 s), qui touchent
+ * toutes les resolutions pareil. Baisser la qualite a cause d'eux degraderait l'image pour rien. */
+#define HIST_N   32
+static int64_t hist[HIST_N];
+static int hist_count = 0, hist_next = 0;
+
+static void hist_clear(void) { hist_count = hist_next = 0; }
+
+static void hist_add(int64_t us)
+{
+    hist[hist_next] = us;
+    hist_next = (hist_next + 1) % HIST_N;
+    if (hist_count < HIST_N) hist_count++;
+}
+
+/* Mediane des durees en µs (tri par insertion : 32 valeurs au plus) ; 0 si moins de 8 images */
+static int64_t hist_median(void)
+{
+    if (hist_count < 8) return 0;
+    int64_t v[HIST_N];
+    memcpy(v, hist, hist_count * sizeof v[0]);
+    for (int i = 1; i < hist_count; i++) {
+        int64_t x = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; }
+        v[j + 1] = x;
+    }
+    return v[hist_count / 2];
+}
+
+/* Delai sans remontee apres une descente. Il double si on redescend juste apres une montee
+ * (le niveau du dessus ne tient pas : inutile de le retenter toutes les 10 s), jusqu'a 2 min,
+ * et revient a 10 s quand un niveau tient 1 min. */
+#define HOLD_MIN_US        (10 * 1000000LL)
+#define HOLD_MAX_US        (120 * 1000000LL)
+#define STABLE_US          (60 * 1000000LL)
+
 /* Decide du niveau a partir de la derniere seconde, et envoie l'etat aux navigateurs.
  *  w              : statistiques de la seconde ecoulee ;
- *  good_windows   : nombre de secondes "large marge" consecutives (5 -> on remonte d'un niveau) ;
- *  bad_windows    : nombre de secondes "trop lent" consecutives (2 -> on descend) ;
+ *  good_windows   : nombre de secondes rapides consecutives (5 -> on remonte d'un niveau) ;
+ *  bad_windows    : nombre de secondes lentes consecutives (2 -> on descend) ;
  *  no_raise_until : apres une descente, pas de remontee avant cette date (evite de faire le yoyo).
  * Message envoye aux pages : "stat:VGA 640x480 q12 | 21.3 img/s | 10.5 Ko/image | envoi 12 ms | capture 15 ms"
  * (la page le decoupe sur " | " : garder ce format, voir statCamera() dans principale.html). */
 static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_raise_until)
 {
+    static int64_t hold_us = HOLD_MIN_US;   /* delai sans remontee en cours */
+    static int64_t last_change = 0;         /* date du dernier changement de niveau */
+    static bool last_was_raise = false;
+
     int64_t now = esp_timer_get_time();
     float dt = (now - w->t0) / 1e6f;
     float fps = w->frames / dt;
     float send_ms = w->frames ? w->send_us / 1000.0f / w->frames : 0;
     float cap_ms  = w->frames ? w->cap_us  / 1000.0f / w->frames : 0;
     float kb      = w->frames ? w->bytes / 1024.0f / w->frames : 0;
-    const float budget_ms = 1000.0f / TARGET_FPS;
 
-    /* Le reseau est le facteur limitant si l'envoi prend plus de la moitie du budget d'une image.
-     * Sinon (capture lente, ex. faible lumiere), baisser la qualite n'aiderait pas. */
-    bool net_limited = send_ms > 0.5f * budget_ms;
+    static int starving = 0;                /* secondes consecutives a moins d'1 image */
 
-    if (fps < TARGET_FPS && net_limited) {
-        /* 2 secondes lentes de suite : un pic Wi-Fi isole ne fait pas baisser la qualite */
-        if (++*bad_windows >= 2) {
-            apply_level(level + (fps < MIN_FPS ? 2 : 1));
+    if (now - last_change > STABLE_US) hold_us = HOLD_MIN_US;   /* niveau stable : on oublie les echecs */
+
+    /* Debit typique (mediane des dernieres images). Tant qu'on n'a pas 8 images a ce niveau,
+     * on se contente du debit de la seconde ecoulee. */
+    int64_t med = hist_median();
+    float fps_typ = med ? 1e6f / med : fps;
+    starving = fps < 1.0f ? starving + 1 : 0;
+
+    /* Trop lent :
+     *  - le debit typique est sous le seuil (l'image est trop lourde pour ce Wi-Fi ou ce capteur) ;
+     *  - ou des captures echouent (image plus lourde que le tampon) ;
+     *  - ou presque rien ne passe depuis 5 s (blocage long : on tente plus leger). */
+    if (fps_typ < LOWER_FPS || w->fails >= 2 || starving >= 5) {
+        /* 2 secondes lentes de suite : un pic isole ne fait pas baisser la qualite */
+        if (++*bad_windows >= 2 && level < NB_LEVELS - 1) {
+            starving = 0;
+            /* Redescente juste apres une montee : le niveau du dessus ne tient pas, on attend plus longtemps */
+            if (last_was_raise && now - last_change < 15000000) {
+                hold_us = hold_us * 2 > HOLD_MAX_US ? HOLD_MAX_US : hold_us * 2;
+            }
+            apply_level(level + (fps_typ < MIN_FPS - 1 ? 2 : 1));     /* sous 2 img/s : 2 niveaux */
             *bad_windows = 0;
-            *no_raise_until = now + 10000000;      /* pas de remontee pendant 10 s */
+            *no_raise_until = now + hold_us;
+            last_change = now;
+            last_was_raise = false;
         }
         *good_windows = 0;
-    } else if (fps >= 1.5f * TARGET_FPS && send_ms < 0.25f * budget_ms) {
+    } else if (fps_typ >= RAISE_FPS && fps >= LOWER_FPS) {
+        /* Large marge, et pas en plein blocage : on peut tenter le niveau du dessus */
         *bad_windows = 0;
         if (++*good_windows >= 5 && now >= *no_raise_until && level > min_level) {
             apply_level(level - 1);
             *good_windows = 0;
+            last_change = now;
+            last_was_raise = true;
         }
     } else {
-        *good_windows = *bad_windows = 0;
+        *good_windows = *bad_windows = 0;   /* entre les deux seuils : on garde ce niveau */
     }
 
     char msg[160];
@@ -393,17 +476,20 @@ static void stream_task(void *arg)
         camera_fb_t *fb = esp_camera_fb_get();
         int64_t t_cap = esp_timer_get_time();
         if (!fb) {
-            ESP_LOGW(TAG, "Capture echouee");
+            /* Echec de capture : compte pour adapt(), qui descendra d'un niveau s'il se repete */
+            ESP_LOGW(TAG, "Capture echouee (%s)", LEVELS[level].name);
+            w.fails++;
             vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
+        } else {
+            if (send_to_viewers(HTTPD_WS_TYPE_BINARY, fb->buf, fb->len) > 0) {
+                hist_add(esp_timer_get_time() - t);     /* duree complete de cette image */
+                w.frames++;
+                w.bytes   += fb->len;
+                w.cap_us  += t_cap - t;
+                w.send_us += esp_timer_get_time() - t_cap;
+            }
+            esp_camera_fb_return(fb);
         }
-        if (send_to_viewers(HTTPD_WS_TYPE_BINARY, fb->buf, fb->len) > 0) {
-            w.frames++;
-            w.bytes   += fb->len;
-            w.cap_us  += t_cap - t;
-            w.send_us += esp_timer_get_time() - t_cap;
-        }
-        esp_camera_fb_return(fb);
 
         if (esp_timer_get_time() - w.t0 >= 1000000) {
             adapt(&w, &good_windows, &bad_windows, &no_raise_until);
@@ -423,6 +509,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Pas de camera : rien a envoyer, verifier la nappe du capteur");
         return;
     }
+    camera_start_level();
     if (!WIFI_CONFIGURED) {
         ESP_LOGE(TAG, "Aucun Wi-Fi configure (menuconfig > \"Camera - Wi-Fi de la maison\")");
         return;
