@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graveuse laser</title>
+<!--
+  Page principale (cahier des charges V0.6, §3.1) : video, croix directionnelle, ventilateur,
+  etats du Wi-Fi, de la machine et des fins de course, alerte incendie.
+  Apercu sans les cartes : ouvrir ce fichier directement dans un navigateur (mode demo).
+-->
+<link rel="stylesheet" href="style.css">
+<style>
+  .grille { display: grid; grid-template-columns: 640px 1fr; gap: 1rem; align-items: start; }
+  .gauche, .droite { display: grid; gap: .8rem; }
+
+  /* ---------- Video a taille fixe ---------- */
+  .video {
+    position: relative; width: 640px; height: 480px; max-width: 100%;
+    background: #000; border: 1px solid var(--laser); border-radius: 4px; overflow: hidden; box-shadow: var(--lueur);
+  }
+  .video img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .video img:not([src]) { visibility: hidden; }
+  .video::before {                      /* reticule de visee aux quatre coins */
+    content: ""; position: absolute; inset: 8px; pointer-events: none; z-index: 1; opacity: .85;
+    --c: linear-gradient(var(--laser-chaud), var(--laser-chaud));
+    background: var(--c) top left / 18px 2px, var(--c) top left / 2px 18px, var(--c) top right / 18px 2px,
+      var(--c) top right / 2px 18px, var(--c) bottom left / 18px 2px, var(--c) bottom left / 2px 18px,
+      var(--c) bottom right / 18px 2px, var(--c) bottom right / 2px 18px;
+    background-repeat: no-repeat;
+  }
+  .attente { position: absolute; inset: 0; display: grid; place-items: center; color: var(--doux); }
+  .video.recoit .attente { display: none; }
+  .badge {
+    position: absolute; top: 14px; right: 14px; z-index: 2; padding: .15rem .5rem; border-radius: 3px;
+    background: rgba(0,0,0,.65); border: 1px solid rgba(255,43,43,.5); font: .78rem var(--mono); color: var(--laser-chaud);
+  }
+  .video:not(.recoit) .badge { display: none; }
+  .actions { position: absolute; right: 14px; bottom: 14px; z-index: 2; display: flex; gap: .4rem; }
+  .actions .bouton { font-size: .8rem; padding: .3rem .65rem; background: rgba(7,8,10,.8); }
+  .video:fullscreen { width: 100vw; height: 100vh; max-width: none; border: 0; border-radius: 0; }
+  .infos-cam { display: flex; gap: 1.2rem; flex-wrap: wrap; font: .8rem var(--mono); color: var(--doux); }
+  .infos-cam b { color: var(--laser-chaud); font-weight: 600; }
+
+  /* ---------- Croix directionnelle ---------- */
+  .pas { display: flex; align-items: center; gap: .5rem; margin-bottom: .8rem; font-size: .85rem; color: var(--doux); }
+  .pas .bouton { min-width: 3.4rem; font: 600 .9rem var(--mono); }
+  .pas .bouton.choisi { border-color: var(--laser); color: var(--texte); box-shadow: var(--lueur); }
+  .commandes { display: flex; gap: 1rem; align-items: center; justify-content: center; }
+  .croix { display: grid; grid-template-columns: repeat(3, 3.3rem); grid-template-rows: repeat(3, 3.3rem); gap: .3rem; }
+  .croix .bouton, .axe-z .bouton { padding: 0; font: 600 .85rem var(--mono); }
+  .croix .centre {
+    display: grid; place-items: center; border-radius: 50%; font: .75rem var(--mono); color: var(--doux);
+    border: 1px dashed var(--bord);
+  }
+  .axe-z { display: grid; grid-template-rows: 3.3rem 3.3rem; gap: .3rem; width: 3.3rem; }
+  .axe-z small { display: block; text-align: center; color: var(--doux); font-size: .7rem; }
+  .position { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin-top: .9rem; }
+  .position div { text-align: center; padding: .35rem 0; border-radius: 3px; background: var(--panneau-2); font: .85rem var(--mono); }
+  .position span { color: var(--doux); margin-right: .3rem; }
+
+  /* ---------- Ventilateur et fins de course ---------- */
+  .ligne { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
+  #ventilo { min-width: 7.5rem; }
+  .fdc { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; }
+  .fdc div {
+    display: flex; align-items: center; gap: .45rem; justify-content: center; padding: .45rem 0;
+    background: var(--panneau-2); border: 1px solid var(--bord); border-radius: 3px; font-size: .85rem;
+  }
+  .fdc div::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: #3a3f47; }
+  .fdc div.appuye { border-color: var(--laser-chaud); }
+  .fdc div.appuye::before { background: var(--laser-chaud); box-shadow: 0 0 8px var(--laser-chaud); }
+  .fdc small { color: var(--doux); font-size: .72rem; }
+
+  @media (max-width: 1000px) {
+    .grille { grid-template-columns: 1fr; justify-items: center; }
+    .gauche, .droite { width: 640px; max-width: 100%; }
+  }
+  @media (max-width: 680px) { .video { height: auto; aspect-ratio: 4 / 3; } }
+</style>
+</head>
+<body data-page="principale">
+<header>
+  <h1>Graveuse <span>laser</span></h1>
+  <nav>
+    <a data-page="principale" href="/">Principale</a>
+    <a data-page="fichiers" href="/fichiers">Fichiers</a>
+    <a data-page="journal" href="/journal">Journal</a>
+  </nav>
+  <div class="etats"><span class="pastille" id="p-wifi">Wi-Fi : –</span><span class="pastille" id="p-etat">Connexion…</span></div>
+</header>
+
+<main class="grille">
+  <section class="gauche">
+    <div id="video" class="video">
+      <img id="img" alt="Flux de la caméra">
+      <div class="attente" id="attente">Recherche de la caméra…</div>
+      <div class="badge" id="badge"></div>
+      <div class="actions">
+        <button class="bouton" id="photo" disabled title="Enregistrer l'image affichée">Photo</button>
+        <button class="bouton" id="plein" title="Afficher en plein écran">Plein écran</button>
+      </div>
+    </div>
+    <div class="infos-cam">
+      <span>Caméra <b id="c-res">–</b></span><span><b id="c-fps">–</b> img/s</span>
+      <span><b id="c-taille">–</b> / image</span><span>envoi <b id="c-envoi">–</b></span>
+    </div>
+  </section>
+
+  <section class="droite">
+    <div class="panneau">
+      <h2>Déplacement</h2>
+      <div class="pas">Pas :
+        <button class="bouton choisi" data-pas="1">1 mm</button>
+        <button class="bouton" data-pas="10">10 mm</button>
+      </div>
+      <div class="commandes">
+        <div class="croix">
+          <span></span><button class="bouton jog" data-axe="Y" data-sens="1" title="Y+ (flèche haut)">Y+</button><span></span>
+          <button class="bouton jog" data-axe="X" data-sens="-1" title="X− (flèche gauche)">X−</button>
+          <span class="centre" id="pas-centre">1</span>
+          <button class="bouton jog" data-axe="X" data-sens="1" title="X+ (flèche droite)">X+</button>
+          <span></span><button class="bouton jog" data-axe="Y" data-sens="-1" title="Y− (flèche bas)">Y−</button><span></span>
+        </div>
+        <div class="axe-z">
+          <button class="bouton jog" data-axe="Z" data-sens="1" title="Z+ (page précédente)">Z+</button>
+          <button class="bouton jog" data-axe="Z" data-sens="-1" title="Z− (page suivante)">Z−</button>
+        </div>
+      </div>
+      <div class="position">
+        <div><span>X</span><b id="pos-x">–</b></div><div><span>Y</span><b id="pos-y">–</b></div><div><span>Z</span><b id="pos-z">–</b></div>
+      </div>
+    </div>
+
+    <div class="panneau">
+      <div class="ligne">
+        <h2 style="margin:0">Ventilateur d'extraction</h2>
+        <button class="bouton" id="ventilo" disabled>Éteint</button>
+      </div>
+    </div>
+
+    <div class="panneau">
+      <h2>Fins de course</h2>
+      <div class="fdc">
+        <div id="fdc-x">X <small>–</small></div><div id="fdc-y">Y <small>–</small></div><div id="fdc-z">Z <small>–</small></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="commun.js"></script>
+<script>
+/* ---------- Commandes de la machine ----------
+ * Les boutons n'agissent jamais directement : ils envoient une commande, et l'affichage ne change
+ * que quand la machine renvoie son nouvel etat (evenement 'etat'). L'ecran montre donc toujours
+ * l'etat reel, meme si une commande est refusee. */
+let pas = 1;                                     /* pas choisi : 1 ou 10 mm */
+document.querySelectorAll('[data-pas]').forEach(b => b.onclick = () => {
+  pas = +b.dataset.pas;
+  document.querySelectorAll('[data-pas]').forEach(x => x.classList.toggle('choisi', x === b));
+  $('pas-centre').textContent = pas;
+});
+const jog = (axe, sens) => machine.envoyer({ cmd: 'jog', axe, pas: sens * pas });
+document.querySelectorAll('.jog').forEach(b => b.onclick = () => jog(b.dataset.axe, +b.dataset.sens));
+
+/* Clavier : fleches pour X/Y, page precedente / suivante pour Z */
+const TOUCHES = { ArrowUp: ['Y', 1], ArrowDown: ['Y', -1], ArrowLeft: ['X', -1], ArrowRight: ['X', 1], PageUp: ['Z', 1], PageDown: ['Z', -1] };
+document.addEventListener('keydown', e => {
+  const t = TOUCHES[e.key];
+  if (t && !document.querySelector('.jog').disabled) { e.preventDefault(); jog(...t); }
+});
+
+$('ventilo').onclick = () => machine.envoyer({ cmd: 'ventilo', on: !machine.etat.ventilo });
+
+machine.on('etat', e => {
+  /* Deplacements possibles seulement au repos ou deja en mouvement */
+  const bouge = machine.connectee && ['pret', 'mouvement'].includes(e.etat);
+  document.querySelectorAll('.jog').forEach(b => b.disabled = !bouge);
+  const p = e.pos || {};
+  ['x', 'y', 'z'].forEach(a => $('pos-' + a).textContent = p[a] === undefined ? '–' : p[a].toFixed(1));
+
+  $('ventilo').disabled = !machine.connectee;
+  $('ventilo').textContent = e.ventilo ? 'Allumé' : 'Éteint';
+  $('ventilo').classList.toggle('allume', !!e.ventilo);
+
+  const f = e.fdc || {};
+  ['x', 'y', 'z'].forEach(a => {
+    $('fdc-' + a).classList.toggle('appuye', !!f[a]);
+    $('fdc-' + a).querySelector('small').textContent = f[a] === undefined ? '–' : f[a] ? 'appuyé' : 'libre';
+  });
+});
+machine.on('connexion', ok => { if (!ok) document.querySelectorAll('.jog, #ventilo').forEach(b => b.disabled = true); });
+
+/* ---------- Video : le navigateur se connecte directement a la camera ----------
+ * 1. demande au hub l'adresse de la camera (/camip) ; 2. ouvre ws://<camera>/ws ;
+ * 3. chaque message binaire est une image JPEG, affichee via une URL temporaire (blob) ;
+ *    chaque message texte "stat:..." donne la qualite et le debit mesures par la camera.
+ * derniere : derniere image recue (bouton Photo) ; url : URL affichee, liberee a l'image suivante
+ * (sinon la memoire du navigateur se remplit) ; n, t0 : comptage des images/s du badge. */
+let derniere = null, url = null, n = 0, t0 = Date.now();
+
+function image(blob) {
+  derniere = blob;
+  if (url) URL.revokeObjectURL(url);
+  url = URL.createObjectURL(blob);
+  $('img').src = url;
+  $('video').classList.add('recoit');
+  $('photo').disabled = false;
+  n++;
+  const dt = (Date.now() - t0) / 1000;
+  if (dt >= 1) { $('badge').textContent = (n / dt).toFixed(1) + ' img/s'; n = 0; t0 = Date.now(); }
+}
+
+/* "stat:VGA 640x480 q12 | 21.3 img/s | 10.5 Ko/image | envoi 12 ms | capture 15 ms" */
+function statCamera(texte) {
+  const p = texte.slice(5).split(' | ');
+  $('c-res').textContent = p[0].replace(/ q\d+$/, '');
+  $('c-fps').textContent = (p[1] || '–').replace(' img/s', '');
+  $('c-taille').textContent = (p[2] || '–').replace('/image', '');
+  $('c-envoi').textContent = (p[3] || '–').replace('envoi ', '');
+}
+
+async function camIp() {
+  try { return (await (await fetch('/camip', { cache: 'no-store' })).json()).ip; } catch (e) { return ''; }
+}
+
+async function connecterCamera() {
+  const ip = await camIp();
+  if (!ip) { $('attente').textContent = 'Caméra introuvable sur le réseau, nouvel essai…'; setTimeout(connecterCamera, 3000); return; }
+  const ws = new WebSocket('ws://' + ip + '/ws');
+  ws.binaryType = 'blob';
+  ws.onopen = () => $('attente').textContent = 'Caméra connectée, en attente des images…';
+  ws.onmessage = e => typeof e.data === 'string' ? (e.data.startsWith('stat:') && statCamera(e.data)) : image(e.data);
+  ws.onclose = () => {
+    $('video').classList.remove('recoit');
+    $('attente').textContent = 'Flux interrompu, reconnexion…';
+    setTimeout(connecterCamera, 2000);
+  };
+}
+
+$('photo').onclick = () => {
+  if (!derniere) return;
+  const d = new Date(), z = v => String(v).padStart(2, '0');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(derniere);
+  a.download = `capture-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.jpg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('plein').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('video').requestFullscreen();
+document.addEventListener('fullscreenchange', () => $('plein').textContent = document.fullscreenElement ? 'Quitter' : 'Plein écran');
+
+/* Camera simulee en mode demo : la tete laser suit la position de la machine */
+function cameraDemo() {
+  const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+  const g = c.getContext('2d');
+  let x = 120, y = 360;
+  const trace = [];
+  setInterval(() => {
+    const p = machine.etat.pos || { x: 0, y: 0 };
+    const cx = 120 + p.x * 2, cy = 400 - p.y * 1.6;                  /* 200 mm sur 400 x 320 px */
+    x += (cx - x) * .25; y += (cy - y) * .25;
+    trace.push([x, y]); if (trace.length > 600) trace.shift();
+    g.fillStyle = '#5b4632'; g.fillRect(0, 0, 640, 480);
+    g.strokeStyle = 'rgba(0,0,0,.12)';
+    for (let k = 6; k < 480; k += 11) { g.beginPath(); g.moveTo(0, k); g.bezierCurveTo(200, k + 6, 420, k - 6, 640, k + 3); g.stroke(); }
+    g.strokeStyle = '#1d140c'; g.lineWidth = 2; g.beginPath();
+    trace.forEach(([a, b], i) => i ? g.lineTo(a, b) : g.moveTo(a, b)); g.stroke();
+    const r = g.createRadialGradient(x, y, 0, x, y, 22);
+    r.addColorStop(0, '#fff'); r.addColorStop(.2, '#ff7a1a'); r.addColorStop(1, 'rgba(255,43,43,0)');
+    g.fillStyle = r; g.beginPath(); g.arc(x, y, 22, 0, 7); g.fill();
+    g.fillStyle = '#eceef1'; g.font = '14px monospace'; g.fillText('DEMO ' + new Date().toLocaleTimeString('fr-FR'), 18, 460);
+    c.toBlob(b => b && image(b), 'image/jpeg', 0.8);
+  }, 60);
+  setInterval(() => statCamera(`stat:VGA 640x480 q12 | ${(14 + Math.random() * 4).toFixed(1)} img/s | ${(10 + Math.random() * 4).toFixed(1)} Ko/image | envoi ${Math.round(8 + Math.random() * 12)} ms | capture 15 ms`), 1000);
+}
+
+DEMO ? cameraDemo() : connecterCamera();
+</script>
+</body>
+</html>

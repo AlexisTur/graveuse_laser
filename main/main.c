@@ -6,6 +6,19 @@
  *  - /ws : WebSocket sur lequel chaque navigateur recoit les images JPEG
  *    (la page du hub s'y connecte directement : la video ne passe pas par le hub)
  *  - qualite adaptative : resolution et compression ajustees au debit mesure
+ *
+ * Deroulement :
+ *   app_main : camera_init -> wifi_init_sta -> mdns_start -> start_webserver -> tache stream_task
+ *   stream_task (boucle sans fin) :
+ *     personne ne regarde ? -> attente 200 ms (on ne capture rien : economie)
+ *     sinon : capture d'une image -> envoi a chaque navigateur -> statistiques
+ *             toutes les secondes : adapt() choisit le niveau de qualite et envoie "stat:..." aux pages
+ *
+ * Reglages (menuconfig > "Camera - Wi-Fi de la maison", stockes dans sdkconfig, hors Git) :
+ *   CONFIG_CAM_WIFI_SSID / CONFIG_CAM_WIFI_PASSWORD : reseau de la maison ;
+ *   CONFIG_CAM_HOSTNAME : nom sur le reseau (par defaut esp32-cam), cherche par le hub.
+ * Dans sdkconfig.defaults : CONFIG_HTTPD_WS_SUPPORT (WebSocket) et CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+ * (certains navigateurs de PC envoient des en-tetes > 512 octets : erreur 431 sinon).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,8 +38,8 @@
 #include "lwip/sockets.h"
 #include "mdns.h"
 
-#define WIFI_CONFIGURED   (sizeof(CONFIG_CAM_WIFI_SSID) > 1)
-#define WIFI_RETRY_US     (5 * 1000000)
+#define WIFI_CONFIGURED   (sizeof(CONFIG_CAM_WIFI_SSID) > 1)   /* vrai si un nom de reseau a ete saisi */
+#define WIFI_RETRY_US     (5 * 1000000)                       /* delai avant un nouvel essai de connexion, en µs */
 
 static const char *TAG = "cam";
 static httpd_handle_t server = NULL;
@@ -40,6 +53,10 @@ static httpd_handle_t server = NULL;
 #define TARGET_FPS        8      /* objectif, avec de la marge sur le minimum de 5 img/s */
 #define MIN_FPS           5
 
+/* Echelle de qualite, de la meilleure (0) a la plus legere (7).
+ * quality = qualite JPEG du capteur OV2640 : PLUS le nombre est GRAND, plus l'image est compressee
+ * (plus legere, moins nette). Pour changer le compromis netete / fluidite, c'est ce tableau qu'on modifie
+ * (cahier des charges V0.6 : "image propre en priorite" -> garder la VGA plus longtemps). */
 typedef struct { framesize_t size; int quality; const char *name; } level_t;
 static const level_t LEVELS[] = {
     { FRAMESIZE_VGA,   12, "VGA 640x480"   },
@@ -53,7 +70,8 @@ static const level_t LEVELS[] = {
 };
 #define NB_LEVELS   (int)(sizeof LEVELS / sizeof LEVELS[0])
 #define QVGA_LEVEL  5            /* premier niveau utilisable sans PSRAM */
-static int level = 0, min_level = 0;
+static int level = 0;           /* niveau en cours */
+static int min_level = 0;       /* meilleur niveau autorise : 0 avec PSRAM, QVGA_LEVEL sans */
 
 /* ---------- Camera (brochage ESP32-CAM AI-Thinker) ---------- */
 #define CAM_PIN_PWDN    32
@@ -110,6 +128,8 @@ static esp_err_t camera_init(void)
     return ESP_OK;
 }
 
+/* Passe au niveau l (borne entre min_level et le dernier niveau). La resolution n'est changee
+ * que si elle differe : c'est l'operation la plus lente du capteur. */
 static void apply_level(int l)
 {
     if (l < min_level) l = min_level;
@@ -126,6 +146,8 @@ static void apply_level(int l)
 /* ---------- Wi-Fi de la maison ---------- */
 static esp_timer_handle_t wifi_retry_timer;
 
+/* Connexion en client a la box. Tout est pilote par les evenements Wi-Fi d'ESP-IDF (wifi_handler) :
+ * en cas de deconnexion, une minuterie relance la connexion 5 s plus tard, sans bloquer. */
 static void wifi_retry(void *arg) { esp_wifi_connect(); }
 
 static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -224,7 +246,9 @@ static esp_err_t index_get(httpd_req_t *req)
     return httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
 }
 
-/* ---------- /ws : navigateurs ---------- */
+/* ---------- /ws : navigateurs ----------
+ * Les images partent de stream_task vers toutes les sockets WebSocket ouvertes : ce gestionnaire
+ * n'a rien a envoyer. Il note la connexion d'un navigateur et vide ce que celui-ci pourrait envoyer. */
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
@@ -267,7 +291,7 @@ static void start_webserver(void)
     httpd_register_uri_handler(server, &ws_uri);
 }
 
-/* Liste les sockets WebSocket ouverts ; renvoie leur nombre */
+/* Liste les sockets WebSocket ouverts (= navigateurs qui regardent) dans ws_fds ; renvoie leur nombre */
 static size_t ws_viewers(int *ws_fds, size_t max)
 {
     int fds[CONFIG_LWIP_MAX_SOCKETS];
@@ -303,7 +327,13 @@ typedef struct {
 
 static void win_reset(win_t *w) { memset(w, 0, sizeof *w); w->t0 = esp_timer_get_time(); }
 
-/* Decide du niveau a partir de la derniere seconde, et envoie l'etat aux navigateurs */
+/* Decide du niveau a partir de la derniere seconde, et envoie l'etat aux navigateurs.
+ *  w              : statistiques de la seconde ecoulee ;
+ *  good_windows   : nombre de secondes "large marge" consecutives (5 -> on remonte d'un niveau) ;
+ *  bad_windows    : nombre de secondes "trop lent" consecutives (2 -> on descend) ;
+ *  no_raise_until : apres une descente, pas de remontee avant cette date (evite de faire le yoyo).
+ * Message envoye aux pages : "stat:VGA 640x480 q12 | 21.3 img/s | 10.5 Ko/image | envoi 12 ms | capture 15 ms"
+ * (la page le decoupe sur " | " : garder ce format, voir statCamera() dans principale.html). */
 static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_raise_until)
 {
     int64_t now = esp_timer_get_time();
@@ -344,6 +374,9 @@ static void adapt(win_t *w, int *good_windows, int *bad_windows, int64_t *no_rai
     send_to_viewers(HTTPD_WS_TYPE_TEXT, (const uint8_t *)msg, n);
 }
 
+/* Tache d'envoi du flux : une image a la fois, aussi vite que le Wi-Fi le permet.
+ * L'envoi est synchrone : le temps d'envoi mesure est donc le vrai debit vers les navigateurs,
+ * et c'est lui qui guide adapt(). */
 static void stream_task(void *arg)
 {
     win_t w;

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graveuse laser - fichiers</title>
+<!-- Page fichiers (cahier des charges V0.6, §3.1, F25) : fichiers de la carte SD disponibles pour la gravure. -->
+<link rel="stylesheet" href="style.css">
+<style>
+  .entete { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .8rem; }
+  .entete h2 { margin: 0; }
+  #resume { color: var(--doux); font-size: .85rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th { text-align: left; font-size: .72rem; font-weight: 600; color: var(--doux); text-transform: uppercase; letter-spacing: .08em; }
+  th, td { padding: .6rem .7rem; border-bottom: 1px solid var(--bord); }
+  td.nom { font-family: var(--mono); }
+  td.nom::before { content: "▸ "; color: var(--laser); }
+  td.taille, th.taille { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  td.date { color: var(--doux); font-family: var(--mono); white-space: nowrap; }
+  tbody tr:hover { background: var(--panneau-2); }
+  .vide { padding: 2.5rem 1rem; text-align: center; color: var(--doux); }
+  @media (max-width: 560px) { td.date, th.date { display: none; } }
+</style>
+</head>
+<body data-page="fichiers">
+<header>
+  <h1>Graveuse <span>laser</span></h1>
+  <nav>
+    <a data-page="principale" href="/">Principale</a>
+    <a data-page="fichiers" href="/fichiers">Fichiers</a>
+    <a data-page="journal" href="/journal">Journal</a>
+  </nav>
+  <div class="etats"><span class="pastille" id="p-wifi">Wi-Fi : –</span><span class="pastille" id="p-etat">Connexion…</span></div>
+</header>
+
+<main>
+  <section class="panneau">
+    <div class="entete">
+      <div><h2>Fichiers disponibles pour la gravure</h2><span id="resume">Chargement…</span></div>
+      <button class="bouton" id="actualiser">Actualiser</button>
+    </div>
+    <table>
+      <thead><tr><th>Nom</th><th class="taille">Taille</th><th class="date">Date</th></tr></thead>
+      <tbody id="liste"></tbody>
+    </table>
+    <div class="vide" id="vide" hidden></div>
+  </section>
+</main>
+
+<script src="commun.js"></script>
+<script>
+const taille = o => o < 1024 ? o + ' o' : o < 1048576 ? (o / 1024).toFixed(1) + ' Ko' : (o / 1048576).toFixed(2) + ' Mo';
+const echapper = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function demander() { $('resume').textContent = 'Chargement…'; machine.envoyer({ cmd: 'fichiers' }); }
+
+machine.on('fichiers', m => {
+  const f = m.fichiers || [];
+  $('liste').innerHTML = f.map(x =>
+    `<tr><td class="nom">${echapper(x.nom)}</td><td class="taille">${taille(x.taille)}</td><td class="date">${echapper(x.date || '–')}</td></tr>`).join('');
+  const vide = !f.length;
+  $('vide').hidden = !vide;
+  $('vide').textContent = m.carte === false ? 'Carte SD absente : insérer une carte micro-SD (FAT32).' : 'Aucun fichier gravable sur la carte SD (.nc, .gcode, .gc).';
+  $('resume').textContent = vide ? '' : `${f.length} fichier${f.length > 1 ? 's' : ''}, ${taille(f.reduce((s, x) => s + x.taille, 0))}`;
+});
+machine.on('connexion', ok => ok && demander());
+$('actualiser').onclick = demander;
+</script>
+</body>
+</html>
