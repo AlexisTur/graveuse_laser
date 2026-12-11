@@ -1,6 +1,6 @@
-# Cahier des charges — Graveuse laser connectée (V0.5, brouillon de travail)
+# Cahier des charges — Graveuse laser connectée (V0.6, brouillon de travail)
 
-> Statut : **V0.5 à débattre**. **[À DÉCIDER]** = réponse de l'équipe attendue ; **[À VÉRIFIER]** = hypothèse technique à confirmer (datasheet, schéma, essai).
+> Statut : **V0.6 à débattre**. **[À DÉCIDER]** = réponse de l'équipe attendue ; **[À VÉRIFIER]** = hypothèse technique à confirmer (datasheet, schéma, essai).
 > Contexte : projet de synthèse « Objets connectés » ESEO (T. Bouvier / R. Perdriau).
 >
 > Historique :
@@ -17,6 +17,12 @@
 >   - **air assist reporté** après la phase 1.
 > - V0.4 (2026-11-30) : **µC = ESP32-S3-WROOM-1-N16** à la place du WROOM-32E. Conséquences : phase 2 avec **FluidNC 4.x uniquement** (Grbl_Esp32 ne gère pas le S3), ~33 GPIO utilisables, bilan GPIO fait (§4.5 : 29 GPIO directs + expandeur PCA9535 pour le lent), USB-série par **CH340C sur l'UART0** + reset automatique ; achat du DevKit S3 reporté (le module N16 va directement sur le PCB). Alimentation confirmée : **12 V / 15 A** (Chengliang P180W12V). **INA226 retiré** (plus de mesure de consommation embarquée : exigence F11 supprimée).
 > - V0.5 (2026-12-08) : **drivers A4988** récupérés sur la GT2560 au lieu des TMC2209 (plus d'UART drivers) ; **STEP/DIR via un 74HC595 piloté en I2S** par FluidNC (`I2SO`, moteur S3 « dedicated GPIO ») ; **PCA9535 retiré** (les GPIO libérées suffisent) ; **sortie AUX2 / électrovanne supprimée** ; schéma CH340C corrigé (CH340C en 3,3 V, pull-ups d'EN et IO0 sur le 3,3 V principal). Bilan GPIO refait (§4.5) : 3 GPIO libres (8, 19, 20). Schéma du 2026-12-08 revu : buzzer actif sur QH du 595, FLAMME_DO2 sur GPIO8.
+> - V0.6 (2026-12-10) : **interface web détaillée** en 3 pages (§3.1) :
+>   - page principale : vidéo, croix directionnelle (pas de 1 et 10), ventilateur, états Wi-Fi / machine / fins de course, alerte incendie (buzzer + son sur la page) ;
+>   - page fichiers : fichiers disponibles pour la gravure ;
+>   - page journal : terminal de l'état de la machine.
+>
+>   Nouvelles exigences F19 à F27. **Firmware modulaire : un module par fonction** (§2.3.1). Retour du prototype caméra (§2.1).
 
 ---
 
@@ -80,6 +86,14 @@ Pourquoi pas l'inverse (page servie par l'ESP32-CAM, qui relaierait les ordres e
 - la commande de la machine dépendrait de la caméra : caméra coupée ou plantée = plus d'interface. Or on veut justement pouvoir couper la caméra pour économiser l'énergie ;
 - l'ESP32-CAM est déjà le plus chargé (compression JPEG + envoi du flux) ;
 - les ordres feraient un détour Wi-Fi → ESP32-CAM → UART → ESP principal : plus de latence, un point de panne de plus, et le contrôleur machine ne serait plus maître de sa propre interface.
+
+**Retour du prototype (V0.6, décembre 2026)** : ESP32 classique en « hub » + ESP32-CAM, tous deux en client sur la box, page servie par le hub.
+- **Le principe « le navigateur va chercher la vidéo directement chez la caméra » est validé** : 15 à 25 img/s en VGA avec un bon signal, et l'ESP principal n'est jamais traversé par la vidéo.
+- Le prototype transporte les images par **WebSocket** (port 80, une image JPEG par message) plutôt que par MJPEG `<img src=…:81/stream>`. Avantages : plusieurs spectateurs possibles, statistiques envoyées sur le même canal, qualité adaptative pilotée par la caméra. **[À DÉCIDER : WebSocket ou MJPEG]**.
+- **À éviter : faire relayer la vidéo par un ESP connecté à deux réseaux à la fois** (point d'accès pour la caméra + client sur la box). Mesuré : blocages de 0,2 à 1,3 s et coupures toutes les 15 à 20 s, car l'ESP n'a qu'une radio à partager entre les deux réseaux. Ça confirme le choix du mode client (§5).
+- Le signal de la caméra compte beaucoup : à −75 dBm, le débit s'effondre. Antenne externe (connecteur IPEX, résistance 0 Ω à déplacer) ou caméra proche de la box **[À VÉRIFIER une fois dans le caisson]**.
+- Le serveur web de l'ESP-IDF refuse par défaut les en-têtes HTTP de plus de 512 octets (erreur 431 sur certains navigateurs de PC) : porter `CONFIG_HTTPD_MAX_REQ_HDR_LEN` à 2048.
+- Le hub trouve la caméra par son nom mDNS (`esp32-cam.local`), sans UART. Sur le PCB, l'UART reste utile pour transmettre les identifiants Wi-Fi et commander la caméra.
 
 **Scénario d'allumage de la caméra :**
 1. Le téléphone affiche la page de l'ESP principal (caméra éteinte, 0 mA).
@@ -182,6 +196,58 @@ Règle de conception pour que ce soit vrai : **l'interface web (et un éventuel 
 Ce que vous écrivez vous-mêmes reste largement suffisant pour être évalué sur le code. Utiliser des bibliothèques (FATFS, serveur web) reste votre code applicatif. Le cours a d'ailleurs comme objectif explicite de « s'approprier et réutiliser du code existant ».
 
 Framework : **Arduino-ESP32 sous PlatformIO** (même environnement que Grbl_Esp32/FluidNC, donc fusion plus facile en phase 2). Il donne aussi accès aux fonctions FreeRTOS et ESP-IDF. **[À DÉCIDER : faire valider par les encadrants, la présentation cite ESP-IDF]**.
+> V0.6 : le prototype caméra (hub + ESP32-CAM) est écrit en **ESP-IDF 5.3**. Dans ESP-IDF, chaque module devient naturellement un « composant » (un dossier avec son `CMakeLists.txt`), ce qui colle à l'architecture du §2.3.1.
+
+#### 2.3.1 Architecture modulaire — un module par fonction — **DÉCIDÉ (V0.6)**
+
+Principe : **chaque fonction de la machine est un module indépendant**. Un module, c'est :
+- un fichier d'interface `nom.h` : les seules fonctions visibles des autres modules ;
+- un fichier `nom.c` : le code, avec ses variables internes (`static`), invisibles de l'extérieur ;
+- un **programme de test** (`test/test_nom.c`), qui sert de test unitaire pour le rapport (§7) ;
+- une fonction `nom_init()` appelée au démarrage, qui renvoie une erreur si le matériel ne répond pas.
+
+**Liste des modules**
+
+| Couche | Module | Rôle | Matériel | Exigences |
+|---|---|---|---|---|
+| Pilotes | `moteurs` | Pas STEP/DIR (I2S + 74HC595), ENABLE, déplacements relatifs, prise d'origine | GPIO15–17, 21 | F1, F2, F19 |
+| Pilotes | `fins_course` | Lecture filtrée (anti-rebond) de X/Y/Z_MIN | GPIO4–6 | F2, F24 |
+| Pilotes | `laser` | PWM 0–100 %, ≤ 5 kHz, éteint par défaut | GPIO38 | F3 |
+| Pilotes | `ventilateur` | AUX1 allumé/éteint (PWM possible) | GPIO46 | F4, F20 |
+| Pilotes | `eclairage` | LED de tête / caisson, gradation | GPIO45 | F5 |
+| Pilotes | `buzzer` | Bips et motifs d'alarme (incendie, sécurité, fin de travail) | QH du 595 | F17, F23 |
+| Pilotes | `leds_etat` | LEDs Wi-Fi, activité, défaut | GPIO9, 47, 48 | F6 |
+| Pilotes | `flamme` | Lecture analogique (ADC1) + numérique des 2 capteurs, détection | GPIO1, 2, 8, 37 | F23 |
+| Pilotes | `securite` | Lecture de la chaîne (boucles, bascule, puissance laser, réarmement), diagnostics, **battement du chien de garde** | GPIO7, 14, 18, 35, 36 | F12 |
+| Pilotes | `carte_sd` | Montage FAT32, lecture/écriture, liste des fichiers | GPIO10–13 | F7, F25 |
+| Pilotes | `camera` | Alimentation de l'ESP32-CAM, UART (identifiants Wi-Fi, adresse IP) | GPIO39–41 | F9, F10 |
+| Réseau | `wifi` | Connexion client, point d'accès de configuration, mDNS, état et signal | — | F8, F21 |
+| Réseau | `serveur_web` | Pages (HTML intégré au firmware), WebSocket, décodage des commandes JSON | — | F8, F19–F26 |
+| Application | `etat_machine` | **État de fonctionnement unique** (§3.1), règles de passage d'un état à l'autre, interface « contrôleur machine » (`machine_jog()`, `machine_get_state()`…) | — | F22 |
+| Application | `journal` | Lignes horodatées, tampon des 200 dernières, diffusion vers la page journal, écriture sur la SD | — | F26 |
+| Application | `veille` | Coupure des drivers, de la caméra et de l'éclairage après inactivité | — | F13 |
+| — | `main` | Initialise les modules dans l'ordre et lance les tâches. Ne contient aucune logique | — | — |
+
+**Règles entre modules**
+1. **Dépendances dans un seul sens** : application → pilotes. Un pilote ne connaît ni le Wi-Fi, ni la page web, ni les autres pilotes. Exemple : `flamme` signale « flamme détectée », c'est `etat_machine` qui décide de lancer le buzzer, de prévenir la page et d'écrire au journal.
+2. **La page web ne parle qu'à `etat_machine`** (règle déjà posée plus haut) : un appui sur « X+10 » devient `machine_jog(AXE_X, +10)`, qui vérifie l'état (pas de mouvement en alarme) avant d'appeler `moteurs`.
+3. **Événements** : les pilotes publient leurs changements (fin de course appuyée, flamme, chaîne déclenchée) sur la boucle d'événements d'ESP-IDF (`esp_event`) ou une file FreeRTOS. Ils n'appellent pas directement les autres modules.
+4. **Tout passe par le journal** : chaque module écrit ses messages avec `journal_ecrire("module", "message")` plutôt que `printf`. La page journal et la SD reçoivent ainsi la même chose que la console série.
+5. **Réglages au même endroit** : brochage et constantes dans `config_carte.h` (équivalent du fichier machine des firmwares open source, §2.2), identifiants et options dans `menuconfig`.
+
+**Organisation des fichiers proposée**
+```
+firmware/
+├─ main/                 main.c (initialisation seulement), config_carte.h
+├─ components/
+│  ├─ moteurs/           moteurs.h, moteurs.c, test/test_moteurs.c
+│  ├─ fins_course/       …
+│  ├─ (un dossier par module de la liste)
+│  └─ serveur_web/       serveur_web.c + pages/ (principale.html, fichiers.html, journal.html)
+└─ test/                 programme de test qui enchaîne les tests unitaires
+```
+
+Lien avec la phase 2 : les modules d'application (`etat_machine`, `journal`, `serveur_web`, `securite`, `veille`, `camera`, `buzzer`) sont ceux qu'on veut réutiliser avec FluidNC (§2.3, tableau « réutilisé ? »). Seul `etat_machine` devra être réécrit pour appeler FluidNC au lieu de nos pilotes moteurs et laser.
 
 ### 2.4 Mécanique — **DÉCIDÉ : Geeetech Prusa I3 Pro B** (achetée 55 €, identifiée sur photos)
 - Cadre en acrylique noir, plateau MK2A sur l'axe Y, tête sur l'axe X, axe Z à **2 moteurs** sur tiges filetées M8, écran LCD 2004, carte probablement Geeetech GT2560.
@@ -250,7 +316,7 @@ Rien à faire sur l'air assist en phase 1 (compresseur disponible à Noël). Ce 
 | F6 | Interface locale minimale : LEDs d'état (alimentations, chaîne de sécurité, Wi-Fi), buzzer, bouton de réarmement | M | Chaque état visible ou audible |
 | F7 | Lire/écrire des fichiers sur micro-SD (FAT32) | M | Écriture d'un journal + lecture d'un fichier |
 | F8 | **Tout piloter à distance** depuis un téléphone en Wi-Fi | M | Android + iOS, sans installation, latence de commande < 200 ms |
-| F9 | Afficher la caméra de surveillance sur le téléphone | M | ≥ 5 img/s en VGA, latence < 1 s |
+| F9 | Afficher la caméra de surveillance sur le téléphone, **meilleure image possible** (V0.6) | M | **≥ 3 img/s** en fonctionnement habituel ; au-dessus, la caméra monte en résolution aussi haut que le Wi-Fi le permet (jusqu'à 1600 × 1200) ; latence < 1 s. **DÉCIDÉ** (décembre 2026) |
 | F10 | Allumer/éteindre la caméra à distance (économie d'énergie) | S | Conso caméra = 0 mA quand coupée |
 | F11 | ~~Mesurer la consommation~~ : **retiré en V0.4** (INA226 supprimé) | — | Consommation mesurée à la main pour le rapport (§6.5) |
 | F12 | **Chaîne de sécurité matérielle** : capot, arrêt d'urgence, flamme, chien de garde → laser coupé et verrouillé, indépendamment du logiciel | M (sécurité) | Coupure < 10 ms **[À MESURER]** ; aucune reprise sans réarmement physique ; réarmement refusé si le PWM est actif (§6.1, §7) |
@@ -260,6 +326,59 @@ Rien à faire sur l'air assist en phase 1 (compresseur disponible à Noël). Ce 
 | F16 | Gravure de fichiers G-code / compatibilité LaserGRBL (USB + Wi-Fi) | W | Image gravée depuis LaserGRBL |
 | F17 | Alarmes sonores (flamme, arrêt d'urgence, fin de travail) sur buzzer déporté par connecteur JST | S | Buzzer audible, remplaçable par un module ampli sans modifier la carte |
 | F18 | Connecteur d'extension pour un futur écran à contrôleur intégré | C | Présent seulement s'il reste des broches après le bilan GPIO |
+| F19 | **Croix directionnelle** sur la page principale : X+, X−, Y+, Y−, Z+, Z−, avec un pas de **1** ou **10** (mm) au choix | M | Chaque bouton déplace l'axe du pas choisi, dans le bon sens ; mouvement refusé (et signalé) en alarme ou au-delà d'une fin de course |
+| F20 | **Bouton ventilateur** allumé/éteint (sortie AUX1) | M | L'état affiché correspond à l'état réel de la sortie, y compris après un rechargement de la page |
+| F21 | **Affichage de l'état du Wi-Fi** (connecté, nom du réseau, force du signal ; mode point d'accès de configuration) | M | Changement visible sur la page en < 2 s |
+| F22 | **Affichage de l'état de fonctionnement** de la machine (§3.1) | M | Chaque état provoqué en test s'affiche en < 500 ms |
+| F23 | **Alerte incendie** : buzzer de la machine + notification sonore et visuelle sur la page web | M (sécurité) | Flamme simulée (briquet) → buzzer + son et bandeau rouge sur la page en < 1 s ; l'alerte reste affichée jusqu'à acquittement |
+| F24 | **Affichage des capteurs de fin de course** X, Y, Z (libre / appuyé) | M | Appui à la main sur chaque capteur → changement visible en < 500 ms |
+| F25 | **Page fichiers** : liste des fichiers disponibles pour la gravure (carte SD) | M | Nom, taille et date de chaque fichier ; liste à jour après ajout d'un fichier |
+| F26 | **Page journal** : terminal qui affiche l'état et les événements de la machine | M | Chaque événement (changement d'état, alerte, commande reçue, erreur) apparaît horodaté ; les 200 dernières lignes restent visibles après un rechargement |
+| F27 | **Firmware modulaire : un module par fonction** (§2.3.1) | M (cours) | Chaque module a son interface (`.h`), son programme de test et peut être compilé et testé seul |
+
+### 3.1 Interface web — 3 pages (V0.6)
+
+Toutes les pages sont servies par l'ESP principal. Elles partagent le même bandeau : nom de la machine, **état du Wi-Fi** et **état de fonctionnement**, toujours visibles, et des boutons pour passer d'une page à l'autre. Les données arrivent en temps réel par le WebSocket (§5).
+
+#### Page principale
+| Élément | Contenu | Exigence |
+|---|---|---|
+| Vidéo | Flux de la caméra au format 4/3, aussi grand que l'écran le permet ; meilleure image possible à ≥ 3 img/s | F9 |
+| Mise en page | **S'adapte à l'écran** : ordinateur (vidéo à gauche, commandes à droite), tablette (vidéo en haut, commandes sur 2 colonnes), téléphone (une colonne, gros boutons) | — |
+| Croix directionnelle | 4 flèches X/Y + 2 boutons Z+/Z−, sélecteur de pas **1** / **10** | F19 |
+| Ventilateur | Bouton allumé/éteint, qui reflète l'état réel | F20 |
+| État Wi-Fi | Connecté / point d'accès de configuration / déconnecté, réseau, signal | F21 |
+| État de fonctionnement | Voir la liste ci-dessous | F22 |
+| Fins de course | X, Y, Z : voyant « libre » ou « appuyé » | F24 |
+| Alerte incendie | Bandeau rouge plein écran + son répété + bouton « acquitter » | F23 |
+
+**États de fonctionnement** (un seul à la fois, géré par le module `etat_machine`) :
+| État | Signification |
+|---|---|
+| Démarrage | Initialisation des modules |
+| Prêt | Au repos, chaîne de sécurité réarmée |
+| En mouvement | Déplacement manuel ou prise d'origine en cours |
+| En gravure | Travail en cours |
+| Sécurité déclenchée | Capot, arrêt d'urgence, clé ou chien de garde : réarmement physique attendu |
+| **Incendie** | Flamme détectée : alerte F23 |
+| Défaut | Diagnostic incohérent (§6.1), carte SD absente, etc. |
+| Veille | Mode économe (F13) |
+
+Points d'attention :
+- **Qualité de l'image — DÉCIDÉ (décembre 2026)** : la meilleure qualité possible avec un **minimum de 3 img/s**. La caméra mesure chaque seconde le débit typique (médiane des dernières images) et choisit son niveau : de 1600 × 1200 à 320 × 240, avec la compression JPEG. Elle descend sous 3,5 img/s et remonte au-dessus de 6 img/s. Les blocages Wi-Fi isolés (1 à 3 s), qui touchent toutes les résolutions, ne font pas baisser la qualité. Mesure du prototype (box à 2 m, 2,4 GHz, −57 dBm) : la caméra reste en VGA, à 5,7 img/s en moyenne ; le Wi-Fi ne permet pas plus haut. Les blocages ont été réduits en agrandissant le tampon d'envoi TCP (32 Ko) et en raccourcissant le délai de retransmission (500 ms).
+- **Pas de la croix** : 1 et 10 **mm** **[À VÉRIFIER : unité]**. Le pas de 10 mm sur Z est grand par rapport à la course : prévoir peut-être 0,1 / 1 sur Z **[À DÉCIDER]**.
+- **Son sur la page** : les navigateurs bloquent le son tant que l'utilisateur n'a pas touché la page. Il faut un bouton « activer le son » à l'ouverture. Le son ne sort pas si la page est en arrière-plan ou le téléphone verrouillé : **le buzzer de la machine reste l'alerte principale**, la page est un complément. Une vraie notification (même téléphone verrouillé) demanderait un service extérieur **[C : phase 2]**.
+- **Le téléphone n'acquitte que l'alerte affichée**, jamais la chaîne de sécurité (réarmement physique, §6.1).
+
+#### Page fichiers
+- Liste des fichiers de la carte SD gravables (`.nc`, `.gcode`, `.gc`, plus tard images) : nom, taille, date.
+- Phase 1 : affichage seul (F25). Bonus : envoi d'un fichier depuis le téléphone (F15), suppression, lancement d'une gravure (F16, phase 2).
+
+#### Page journal (log)
+- Terminal en police à chasse fixe, qui défile automatiquement : chaque ligne est horodatée et indique le module qui l'a produite, par exemple `12:04:31 [securite] capot ouvert : chaîne déclenchée`.
+- Contenu : changements d'état, alertes, commandes reçues du téléphone, erreurs des modules, connexions Wi-Fi.
+- Les dernières lignes (200) sont gardées en mémoire et renvoyées à l'ouverture de la page ; le journal complet est écrit sur la SD (F7).
+- Bonus : filtre par module, bouton « copier », et un champ de commande (ex. `$$`) en phase 2 avec FluidNC.
 
 ---
 
@@ -455,6 +574,10 @@ Conséquences à traiter :
   - téléphone → ESP : `{"cmd":"jog","axe":"X","mm":10}` ;
   - ESP → téléphone, 10 fois par seconde : `{"x":42.0,"y":10.5,"laser":0,"flamme":false,"P":31.2}`.
 - Alerte flamme ou arrêt d'urgence : l'ESP **pousse** l'info immédiatement, sans attendre que le téléphone la demande.
+- Messages des pages de la V0.6 (§3.1) **[proposition]** :
+  - téléphone → ESP : `{"cmd":"jog","axe":"Z","pas":-1}`, `{"cmd":"ventilo","on":true}`, `{"cmd":"acquitter"}`, `{"cmd":"fichiers"}` ;
+  - ESP → téléphone, à chaque changement : `{"etat":"pret","wifi":{"connecte":true,"rssi":-58},"fdc":{"x":false,"y":true,"z":false},"ventilo":true}` ;
+  - alerte : `{"alerte":"incendie"}` ; journal : `{"log":"12:04:31 [securite] capot ouvert"}` ; fichiers : `{"fichiers":[{"nom":"logo.nc","taille":48213}]}`.
 - C'est standard dans tous les navigateurs, disponible en bibliothèque pour ESP32, et c'est le mécanisme utilisé par l'interface web de Grbl_Esp32/FluidNC.
 
 Alternatives écartées :
@@ -557,7 +680,8 @@ Organes :
 
 ### 6.4 Logiciel (phase 1)
 - Tâches FreeRTOS : mouvement (priorité haute, cœur 1), réseau (cœur 0), supervision sécurité (lecture et alertes ; battement de cœur depuis la boucle principale).
-- Blocs pilotes indépendants de l'application (§2.3), un programme de test par bloc.
+- **Un module par fonction** (§2.3.1), chacun avec son interface et son programme de test ; dépendances dans un seul sens (application → pilotes).
+- Pages web dans des fichiers HTML séparés, intégrés au firmware à la compilation, et prévisualisables sur PC sans la carte (mode démo).
 - Git, un dépôt partagé.
 
 ### 6.5 Sobriété énergétique (exigence du cours)
@@ -592,6 +716,14 @@ Organes :
 11. Capteur de flamme : briquet à plusieurs distances (doit déclencher), découpe réelle de contreplaqué (ne doit pas déclencher), temps de réaction mesuré, réglage du retard RC.
 12. Buzzer sur connecteur JST : bips d'alarme ; essai d'un module ampli sur le même connecteur (bonus).
 13. Intégration : tracé d'un carré, coupure sur flamme simulée (briquet devant le capteur, laser simulé).
+14. **Interface web (V0.6)**, sur Android, iOS et PC :
+    - croix directionnelle : chaque bouton, pas de 1 et de 10, sens et distance mesurés ; mouvement refusé en alarme ;
+    - ventilateur : allumage/extinction, état correct après rechargement de la page ;
+    - états affichés : Wi-Fi (couper la box), fonctionnement (provoquer chaque état), fins de course (appui à la main) ;
+    - alerte incendie : briquet devant le capteur → buzzer, son et bandeau sur la page, délai mesuré ;
+    - page fichiers : liste conforme au contenu de la SD ;
+    - page journal : chaque événement des tests précédents apparaît, horodaté.
+15. **Modules** : chaque programme de test de module (§2.3.1) passe seul ; résultats reportés dans le rapport.
 
 ---
 
@@ -648,3 +780,6 @@ Leviers si ça déborde (du moins pénalisant au plus pénalisant) :
 11. Interrupteur à clé : on le garde ?
 12. Connecteur d'extension écran : SPI ou UART, selon les broches restantes ?
 13. Chaîne de sécurité : schéma détaillé à valider (choix de la bascule, du chien de garde, de l'interrupteur de puissance), puis maquette sur breadboard.
+14. ~~(V0.6) « Qualité propre pour une img/s »~~ → **réglé** : meilleure qualité possible, minimum 3 img/s (§3.1).
+15. (V0.6) Croix directionnelle : pas en mm ? Mêmes pas (1 / 10) pour Z, ou plus fins ?
+16. (V0.6) Vidéo : WebSocket (validé par le prototype) ou MJPEG ?
