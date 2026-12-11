@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "pages-hub-demo",
+      "runtimeExecutable": "C:\\Espressif\\tools\\python\\v5.3.6\\venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "C:\\esp\\esp32cam_ws\\hub\\main\\pages"],
+      "port": 8765
+    }
+  ]
+}
