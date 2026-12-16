@@ -1,0 +1,109 @@
+/* Style commun aux pages de la graveuse - theme laser */
+:root {
+  --fond: #07080a; --panneau: #111318; --panneau-2: #171a20; --bord: #262a31; --texte: #eceef1; --doux: #8b9099;
+  --laser: #ff2b2b;                       /* rouge du faisceau */
+  --laser-chaud: #ff7a1a;                 /* point d'impact, orange */
+  --lueur: 0 0 6px rgba(255,43,43,.9), 0 0 18px rgba(255,43,43,.45);
+  --ok: #3ddc84; --erreur: #ff2b2b; --attente: #ffb020;
+  --mono: ui-monospace, Consolas, "Cascadia Mono", monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; color: var(--texte);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: radial-gradient(ellipse 60% 40% at 50% 0%, rgba(255,43,43,.12), transparent 70%), var(--fond);
+}
+button { font: inherit; color: inherit; }
+
+/* ---------- Bandeau commun ---------- */
+header {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.25rem;
+  padding: .8rem 1.5rem; background: rgba(17,19,24,.9);
+}
+header::after {                               /* faisceau laser qui balaie le bas du bandeau */
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--laser) 45%, #fff 50%, var(--laser) 55%, transparent);
+  background-size: 200% 100%; box-shadow: var(--lueur); animation: balayage 4s linear infinite;
+}
+@keyframes balayage { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+h1 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+h1 span { color: var(--laser); text-shadow: var(--lueur); }
+
+nav { display: flex; gap: .3rem; }
+nav a {
+  padding: .35rem .8rem; border-radius: 4px; color: var(--doux); text-decoration: none; border: 1px solid transparent;
+}
+nav a:hover { color: var(--texte); border-color: var(--bord); }
+nav a.actif { color: var(--texte); border-color: var(--laser); box-shadow: var(--lueur); }
+
+.etats { margin-left: auto; display: flex; gap: .5rem; flex-wrap: wrap; }
+.pastille {
+  display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .7rem;
+  border: 1px solid var(--bord); border-radius: 999px; font-size: .82rem; color: var(--doux); white-space: nowrap;
+}
+.pastille::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--attente); }
+.pastille.ok::before { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.pastille.erreur::before { background: var(--erreur); box-shadow: 0 0 8px var(--erreur); }
+.pastille.erreur { color: var(--texte); border-color: var(--erreur); }
+
+main { max-width: 1040px; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+
+/* ---------- Panneaux ---------- */
+.panneau { background: var(--panneau); border: 1px solid var(--bord); border-radius: 4px; padding: .9rem 1rem; }
+.panneau h2 {
+  margin: 0 0 .7rem; font-size: .75rem; font-weight: 600; color: var(--doux);
+  text-transform: uppercase; letter-spacing: .1em;
+}
+.bouton {
+  cursor: pointer; background: var(--panneau-2); border: 1px solid var(--bord); border-radius: 4px; padding: .45rem .8rem;
+  transition: border-color .12s, box-shadow .12s, background .12s;
+}
+.bouton:hover:not(:disabled) { border-color: var(--laser); box-shadow: var(--lueur); }
+.bouton:active:not(:disabled) { background: #22262e; }
+.bouton:disabled { opacity: .4; cursor: default; }
+.bouton.allume { border-color: var(--laser-chaud); color: var(--laser-chaud); box-shadow: 0 0 10px rgba(255,122,26,.45); }
+
+/* ---------- Bandeau de demo ---------- */
+.demo {
+  display: none; align-items: center; gap: .8rem; justify-content: center; flex-wrap: wrap;
+  padding: .4rem 1rem; font-size: .8rem; color: var(--attente); background: rgba(255,176,32,.08);
+  border-bottom: 1px solid rgba(255,176,32,.25);
+}
+body.mode-demo .demo { display: flex; }
+.demo button { font-size: .78rem; padding: .2rem .6rem; }
+
+/* ---------- Alerte incendie (toutes les pages) ---------- */
+.alerte {
+  position: fixed; inset: 0; z-index: 100; display: none; place-items: center; text-align: center;
+  background: rgba(120,0,0,.82); animation: clignote 1s steps(2) infinite;
+}
+.alerte.visible { display: grid; }
+@keyframes clignote { 50% { background: rgba(60,0,0,.9); } }
+.alerte div { max-width: 26rem; padding: 2rem; }
+.alerte b { display: block; font-size: 2.4rem; letter-spacing: .12em; text-shadow: var(--lueur); }
+.alerte p { margin: .6rem 0 1.4rem; }
+.alerte button { font-size: 1rem; padding: .7rem 1.4rem; background: #fff; color: #900; border: 0; border-radius: 4px; cursor: pointer; font-weight: 700; }
+
+.son {
+  position: fixed; right: 1rem; bottom: 1rem; z-index: 50; font-size: .82rem;
+  background: var(--panneau); border: 1px solid var(--attente); color: var(--attente);
+}
+.son[hidden] { display: none; }
+
+/* Ecrans etroits : bandeau sur plusieurs lignes, marges reduites */
+@media (max-width: 720px) {
+  header { padding: .6rem .75rem; gap: .5rem .8rem; }
+  nav { overflow-x: auto; }                     /* les onglets defilent plutot que de deborder */
+  nav a { padding: .45rem .7rem; white-space: nowrap; }
+  .etats { margin-left: 0; width: 100%; }
+  main { padding: .75rem .5rem 1.5rem; }
+  .panneau { padding: .8rem .75rem; }
+  /* Bouton "son" : bande en bas de l'ecran, et place reservee en fin de page pour ne rien cacher */
+  .son { left: .5rem; right: .5rem; bottom: .5rem; }
+  body:has(.son:not([hidden])) main { padding-bottom: 4.5rem; }
+}
+/* Ecran tactile : pas d'effet de survol qui reste "colle" apres un appui */
+@media (hover: none) {
+  .bouton:hover:not(:disabled) { border-color: var(--bord); box-shadow: none; }
+  .bouton.allume:hover { border-color: var(--laser-chaud); }
+}

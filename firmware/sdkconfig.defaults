@@ -1,0 +1,25 @@
+# Reglages par defaut du firmware de la graveuse (ESP32-S3-WROOM-1-N16 : 16 Mo de flash, pas de PSRAM)
+# Les identifiants Wi-Fi se reglent dans menuconfig > Graveuse - Wi-Fi (ranges dans sdkconfig, ignore par Git).
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Serveur web : WebSocket, en-tetes des navigateurs recents
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+
+# Journal : pas de codes couleur (lignes propres sur la page et la carte SD)
+CONFIG_LOG_COLORS=n
+
+# Heure du journal par le reseau
+CONFIG_LWIP_SNTP_MAX_SERVERS=1
+
+# FreeRTOS a 1000 Hz : delais de 1 ms possibles (anti-rebond, securite)
+CONFIG_FREERTOS_HZ=1000
+
+# Noms de fichiers longs sur la carte SD
+CONFIG_FATFS_LFN_HEAP=y
+
+# Moteurs : l'interruption de generation des pas continue pendant les ecritures en flash (NVS)
+CONFIG_GPTIMER_ISR_IRAM_SAFE=y

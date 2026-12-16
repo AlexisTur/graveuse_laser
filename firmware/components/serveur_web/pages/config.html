@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Graveuse laser - réseau</title>
+<!-- Page de configuration du reseau (cahier des charges V0.6, §5) : choisir le Wi-Fi que la graveuse rejoint.
+     Accessible depuis le point d'acces "Graveuse-Setup" (http://192.168.4.1/config) quand aucun reseau n'est joint. -->
+<link rel="stylesheet" href="style.css">
+<style>
+  form { display: grid; gap: .8rem; max-width: 26rem; }
+  label { display: grid; gap: .3rem; font-size: .9rem; color: var(--doux); }
+  input { font: inherit; padding: .55rem .7rem; color: var(--texte); background: #030304; border: 1px solid var(--bord); border-radius: 4px; }
+  input:focus { outline: none; border-color: var(--laser); }
+  .note { font-size: .82rem; color: var(--doux); max-width: 34rem; }
+  #resultat { min-height: 1.4em; font-size: .9rem; }
+</style>
+</head>
+<body data-page="config">
+<header>
+  <h1>Graveuse <span>laser</span></h1>
+  <nav>
+    <a data-page="principale" href="/">Principale</a>
+    <a data-page="fichiers" href="/fichiers">Fichiers</a>
+    <a data-page="journal" href="/journal">Journal</a>
+    <a data-page="config" href="/config">Réseau</a>
+  </nav>
+  <div class="etats"><span class="pastille" id="p-wifi">Wi-Fi : –</span><span class="pastille" id="p-etat">Connexion…</span></div>
+</header>
+
+<main>
+  <section class="panneau">
+    <h2>Réseau Wi-Fi de la graveuse</h2>
+    <p class="note">La graveuse et la caméra rejoignent ce réseau (2,4 GHz uniquement : box ou partage de connexion du téléphone).
+      Après l'enregistrement, revenez sur le réseau choisi et ouvrez <b>http://graveuse.local/</b>.</p>
+    <form id="form" autocomplete="off">
+      <label>Nom du réseau (SSID)<input id="ssid" maxlength="32" required></label>
+      <label>Mot de passe (vide si réseau ouvert)<input id="mdp" type="password" maxlength="63"></label>
+      <button class="bouton" id="envoyer">Enregistrer et se connecter</button>
+      <div id="resultat"></div>
+    </form>
+  </section>
+</main>
+
+<script src="commun.js"></script>
+<script>
+$('form').onsubmit = ev => {
+  ev.preventDefault();
+  const ssid = $('ssid').value.trim(), mdp = $('mdp').value;
+  if (!ssid || (mdp && mdp.length < 8)) { $('resultat').textContent = 'Nom requis ; mot de passe de 8 caractères minimum.'; return; }
+  machine.envoyer({ cmd: 'wifi', ssid, mdp });
+  $('mdp').value = '';
+  $('resultat').textContent = `Connexion à « ${ssid} »… suivre le résultat dans le bandeau ou le journal.`;
+};
+machine.on('etat', e => { if (e.wifi?.ssid && !$('ssid').value && document.activeElement !== $('ssid')) $('ssid').placeholder = e.wifi.ssid; });
+</script>
+</body>
+</html>

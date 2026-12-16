@@ -1,0 +1,27 @@
+menu "Graveuse - Wi-Fi"
+
+    config GRAVEUSE_WIFI_SSID
+        string "Nom du Wi-Fi par defaut (SSID)"
+        default ""
+        help
+            Reseau 2,4 GHz rejoint au premier demarrage (box ou partage de connexion du telephone).
+            Ensuite, le reseau enregistre depuis la page de configuration est prioritaire.
+            Valeur stockee dans sdkconfig, qui n'est pas envoye sur Git.
+
+    config GRAVEUSE_WIFI_MDP
+        string "Mot de passe du Wi-Fi par defaut"
+        default ""
+
+    config GRAVEUSE_NOM_HOTE
+        string "Nom de la graveuse sur le reseau"
+        default "graveuse"
+        help
+            La page est accessible sur http://<nom>.local/ (mDNS).
+
+    config GRAVEUSE_AP_MDP
+        string "Mot de passe du point d'acces de configuration (8 caracteres min.)"
+        default "graveuse"
+        help
+            Point d'acces "Graveuse-Setup" ouvert si aucun reseau connu n'est trouve (cahier des charges 5).
+
+endmenu
