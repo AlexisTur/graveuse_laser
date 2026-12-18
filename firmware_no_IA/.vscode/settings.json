@@ -1,0 +1,23 @@
+{
+  "terminal.integrated.profiles.windows": {
+    "ESP-IDF": {
+      "path": "pwsh.exe",
+      "args": ["-NoExit", "-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", "& {. 'C:\\Espressif\\tools\\Microsoft.v6.1.1.PowerShell_profile.ps1'}"]
+    }
+  },
+  "terminal.integrated.defaultProfile.windows": "ESP-IDF",
+
+  "actionButtons": {
+    "commands": [
+      { "name": "Build graveuse",  "command": "idf.py -C graveuse_laser build" },
+      { "name": "Flash graveuse",  "command": "idf.py -C graveuse_laser -p COM7 flash monitor" },
+      { "name": "Config graveuse", "command": "idf.py -C graveuse_laser menuconfig" },
+      { "name": "Build tests",     "command": "idf.py -C test build" },
+      { "name": "Lancer tests",    "command": "idf.py -C test -p COM7 flash monitor" },
+      { "name": "Config tests",    "command": "idf.py -C test menuconfig" }
+    ],
+    "defaultColor": "white",
+    "reloadButton": "↻",
+    "loadNpmCommands": false
+  }
+}

@@ -1,0 +1,3 @@
+CONFIG_ESP_TASK_WDT_INIT=n
+# Noms de fichiers longs sur la carte SD (sinon format 8.3 : hello_world.txt refuse)
+CONFIG_FATFS_LFN_HEAP=y
